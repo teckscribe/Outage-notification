@@ -1,0 +1,796 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Asianet Outage Alert & Notification System</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --primary: #b91c1c;
+      --primary-hover: #991b1b;
+      --primary-light: #fee2e2;
+      --accent: #0284c7;
+      --accent-hover: #0369a1;
+      --accent-light: #e0f2fe;
+      --success: #16a34a;
+      --success-light: #dcfce7;
+      --warning: #f59e0b;
+      --warning-light: #fef3c7;
+      --surface: #ffffff;
+      --bg-main: #f8fafc;
+      --border: #e2e8f0;
+      --border-dark: #cbd5e1;
+      --text-main: #0f172a;
+      --text-muted: #64748b;
+      --radius: 8px;
+      --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+      --shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1);
+      --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Inter', -apple-system, sans-serif;
+      background-color: var(--bg-main);
+      color: var(--text-main);
+      line-height: 1.5;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Header */
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      box-shadow: var(--shadow-sm);
+    }
+    .header-container {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 0.85rem 1.5rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.85rem;
+    }
+    .brand-icon {
+      background: linear-gradient(135deg, #b91c1c, #991b1b);
+      color: white;
+      width: 42px;
+      height: 42px;
+      border-radius: var(--radius);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.35rem;
+      font-weight: 800;
+    }
+    .brand-text h1 {
+      font-size: 1.15rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+    .brand-text p {
+      font-size: 0.78rem;
+      color: var(--text-muted);
+      font-weight: 500;
+    }
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+    }
+
+    /* Buttons & Badges */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      padding: 0.55rem 1rem;
+      font-size: 0.88rem;
+      font-weight: 600;
+      border-radius: var(--radius);
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      white-space: nowrap;
+    }
+    .btn-primary { background: var(--primary); color: white; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-secondary { background: var(--surface); color: var(--text-main); border-color: var(--border-dark); }
+    .btn-secondary:hover { background: var(--bg-main); border-color: var(--text-muted); }
+    .btn-accent { background: var(--accent); color: white; }
+    .btn-accent:hover { background: var(--accent-hover); }
+    .btn-success { background: var(--success); color: white; }
+    .btn-danger { background: #dc2626; color: white; }
+    .btn-sm { padding: 0.35rem 0.65rem; font-size: 0.78rem; }
+
+    .badge {
+      display: inline-block;
+      padding: 0.2rem 0.55rem;
+      border-radius: 9999px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    .badge-success { background: var(--success-light); color: var(--success); }
+    .badge-danger { background: var(--primary-light); color: var(--primary); }
+    .badge-warning { background: var(--warning-light); color: #b45309; }
+
+    /* Main Container & Tabs */
+    main {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 1.5rem;
+      flex: 1;
+      width: 100%;
+    }
+    .tabs-header {
+      display: flex;
+      gap: 0.5rem;
+      border-bottom: 2px solid var(--border);
+      margin-bottom: 1.5rem;
+      overflow-x: auto;
+    }
+    .tab-btn {
+      padding: 0.75rem 1.25rem;
+      font-size: 0.92rem;
+      font-weight: 600;
+      color: var(--text-muted);
+      border: none;
+      background: none;
+      cursor: pointer;
+      border-bottom: 3px solid transparent;
+      margin-bottom: -2px;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      transition: all 0.15s ease;
+    }
+    .tab-btn:hover { color: var(--primary); }
+    .tab-btn.active {
+      color: var(--primary);
+      border-bottom-color: var(--primary);
+    }
+    .tab-pane { display: none; }
+    .tab-pane.active { display: block; }
+
+    /* Cards & Layout */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 1.25rem;
+      margin-bottom: 1.5rem;
+    }
+    @media (max-width: 900px) {
+      .grid-2 { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--surface);
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow-sm);
+      padding: 1.25rem;
+      margin-bottom: 1.25rem;
+    }
+    .card-title {
+      font-size: 1.05rem;
+      font-weight: 700;
+      margin-bottom: 0.75rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* Tables */
+    table.data-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.88rem;
+    }
+    table.data-table th, table.data-table td {
+      padding: 0.65rem 0.85rem;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+    }
+    table.data-table th {
+      background: #f1f5f9;
+      font-weight: 700;
+      color: var(--text-muted);
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    /* Form Controls */
+    .form-group { margin-bottom: 0.85rem; }
+    .form-group label {
+      display: block;
+      font-size: 0.8rem;
+      font-weight: 600;
+      margin-bottom: 0.35rem;
+      color: var(--text-muted);
+      text-transform: uppercase;
+    }
+    .form-control {
+      width: 100%;
+      padding: 0.5rem 0.75rem;
+      border: 1px solid var(--border-dark);
+      border-radius: var(--radius);
+      font-size: 0.9rem;
+      outline: none;
+    }
+    .form-control:focus { border-color: var(--primary); }
+
+    /* Image Preview Container */
+    .preview-box {
+      background: #0f172a;
+      border-radius: var(--radius);
+      padding: 1rem;
+      text-align: center;
+      overflow-x: auto;
+    }
+    .preview-box img {
+      max-width: 100%;
+      height: auto;
+      border-radius: 4px;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.5);
+    }
+
+    /* Modal */
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      top: 0; left: 0; right: 0; bottom: 0;
+      background: rgba(0,0,0,0.5);
+      z-index: 50;
+      align-items: center;
+      justify-content: center;
+    }
+    .modal-backdrop.active { display: flex; }
+    .modal-content {
+      background: var(--surface);
+      border-radius: var(--radius);
+      max-width: 500px;
+      width: 90%;
+      padding: 1.5rem;
+      box-shadow: var(--shadow-lg);
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <div class="header-container">
+      <div class="brand">
+        <div class="brand-icon">&#128680;</div>
+        <div class="brand-text">
+          <h1>Asianet Outage Alert System</h1>
+          <p>45-Minute Fiber Node Outage Alerter & 4-Hour CRM Outages Dispatcher</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <span class="badge badge-success" id="badge-region">Thrissur Region</span>
+        <button class="btn btn-secondary btn-sm" id="btn-master-scheduler" onclick="toggleMasterScheduler()">
+          <span>&#9208;</span> Scheduler: Active
+        </button>
+        <span class="badge badge-danger" id="badge-whatsapp-header">WhatsApp: Offline</span>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div class="tabs-header">
+      <button class="tab-btn active" onclick="switchTab('fibernode')">
+        <span>&#128680; Fiber Node Alerts (45m)</span>
+      </button>
+      <button class="tab-btn" onclick="switchTab('crmoutages')">
+        <span>&#9889; CRM Pending Outages (4h)</span>
+      </button>
+      <button class="tab-btn" onclick="switchTab('routing')">
+        <span>&#9201; Auto Schedule &amp; Routing</span>
+      </button>
+      <button class="tab-btn" onclick="switchTab('whatsapp')">
+        <span>&#128241; WhatsApp Login</span>
+      </button>
+      <button class="tab-btn" onclick="switchTab('logs')">
+        <span>&#128203; System Logs</span>
+      </button>
+    </div>
+
+    <!-- TAB 1: FIBER NODE OUTAGES -->
+    <div id="tab-fibernode" class="tab-pane active">
+      <div class="grid-2">
+        <!-- Controls Card -->
+        <div class="card">
+          <div class="card-title">
+            <span>Alert Threshold Controls</span>
+            <span class="badge badge-warning">45-min interval</span>
+          </div>
+          <div style="display: flex; gap: 1rem; margin-bottom: 1rem;">
+            <div class="form-group" style="flex: 1;">
+              <label>ADL Min Tickets (Threshold)</label>
+              <input type="number" id="adl-thresh" class="form-control" value="3" min="1">
+            </div>
+            <div class="form-group" style="flex: 1;">
+              <label>ADTv Min Tickets (Threshold)</label>
+              <input type="number" id="adtv-thresh" class="form-control" value="5" min="1">
+            </div>
+          </div>
+          <div style="display: flex; gap: 0.5rem; margin-bottom: 1.25rem;">
+            <button class="btn btn-secondary btn-sm" onclick="saveThresholds()">Save Thresholds</button>
+            <button class="btn btn-primary" onclick="runFiberNodeCycleNow()">
+              <span>&#9889;</span> Run &amp; Send Alert Now
+            </button>
+          </div>
+          <hr style="border: none; border-top: 1px solid var(--border); margin: 1rem 0;">
+          <div class="card-title" style="font-size: 0.95rem;">Test Send To Phone / Group</div>
+          <div style="display: flex; gap: 0.5rem;">
+            <input type="text" id="fn-test-target" class="form-control" placeholder="+919633889430 or Group Name">
+            <button class="btn btn-accent" onclick="testSendFiberNode()">Send Test</button>
+          </div>
+        </div>
+
+        <!-- Info / Status Card -->
+        <div class="card">
+          <div class="card-title">Fiber Node Rule Logic</div>
+          <p style="font-size: 0.88rem; color: var(--text-muted); margin-bottom: 0.75rem;">
+            The 45-minute background loop connects directly to Softcode CRM, pulls raw pending complaints for <strong>ADL Broadband (RFCRM014)</strong> and <strong>ADTv Digital TV (RFCRM015)</strong>, and groups records by <code>FIBRENODE</code>.
+          </p>
+          <ul style="font-size: 0.88rem; color: var(--text-main); margin-left: 1.25rem; margin-bottom: 0.75rem;">
+            <li><strong>ADL Broadband Alert:</strong> Any Fiber Node with <strong>&ge; 3 pending complaints</strong>.</li>
+            <li><strong>ADTv Digital TV Alert:</strong> Any Fiber Node with <strong>&ge; 5 pending complaints</strong>.</li>
+            <li><strong>Delivery:</strong> Dispatches high-res Retina JPEG card + WhatsApp formatted ticket summary.</li>
+          </ul>
+          <div id="fn-status-box" style="padding: 0.75rem; background: var(--bg-main); border-radius: var(--radius); font-size: 0.82rem; font-family: 'JetBrains Mono', monospace;">
+            Status: Ready. Click 'Run &amp; Send Alert Now' to execute.
+          </div>
+        </div>
+      </div>
+
+      <!-- Preview Image Card -->
+      <div class="card">
+        <div class="card-title">
+          <span>High-DPI Alert Card Preview</span>
+          <button class="btn btn-secondary btn-sm" onclick="refreshFiberNodePreview()">Refresh Preview</button>
+        </div>
+        <div class="preview-box">
+          <img id="img-fn-preview" src="/output/Fiber_Node_Outage_Alert.jpg" alt="Fiber Node Alert Preview" onerror="this.src='https://placehold.co/1200x400/1e293b/ffffff?text=No+Alert+Image+Generated+Yet';">
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 2: CRM PENDING OUTAGES -->
+    <div id="tab-crmoutages" class="tab-pane">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title">
+            <span>4-Hour CRM Outages Operations</span>
+            <span class="badge badge-warning">4-hour interval</span>
+          </div>
+          <p style="font-size: 0.88rem; color: var(--text-muted); margin-bottom: 1rem;">
+            Downloads active network outages logged in Softcode CRMS: <strong>ADL Broadband (RFCRM017)</strong> and <strong>ADTv Digital TV (RFCRM018)</strong>, compiling Outage IDs, impacted Fiber Nodes, and restoration ETAs.
+          </p>
+          <div style="display: flex; gap: 0.5rem; margin-bottom: 1.25rem;">
+            <button class="btn btn-primary" onclick="runCrmOutagesCycleNow()">
+              <span>&#9889;</span> Run Outages Cycle Now
+            </button>
+          </div>
+          <hr style="border: none; border-top: 1px solid var(--border); margin: 1rem 0;">
+          <div class="card-title" style="font-size: 0.95rem;">Test Send To Phone / Group</div>
+          <div style="display: flex; gap: 0.5rem;">
+            <input type="text" id="outage-test-target" class="form-control" placeholder="+919633889430 or Group Name">
+            <button class="btn btn-accent" onclick="testSendCrmOutages()">Send Test</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Outage Report Details</div>
+          <p style="font-size: 0.88rem; color: var(--text-muted); margin-bottom: 0.75rem;">
+            Pulls all non-closed outage tickets, extracting affected Fiber Nodes, Area, Center, Problem Types, Logged Times, and Child Ticket Counts.
+          </p>
+          <div id="outage-status-box" style="padding: 0.75rem; background: var(--bg-main); border-radius: var(--radius); font-size: 0.82rem; font-family: 'JetBrains Mono', monospace;">
+            Status: Ready. Click 'Run Outages Cycle Now' to execute.
+          </div>
+        </div>
+      </div>
+
+      <!-- Preview Image Card -->
+      <div class="card">
+        <div class="card-title">
+          <span>CRM Outages Report Card Preview</span>
+          <button class="btn btn-secondary btn-sm" onclick="refreshCrmOutagePreview()">Refresh Preview</button>
+        </div>
+        <div class="preview-box">
+          <img id="img-outage-preview" src="/output/CRM_Pending_Outages_Report.jpg" alt="CRM Outages Preview" onerror="this.src='https://placehold.co/1200x400/1e293b/ffffff?text=No+Outage+Image+Generated+Yet';">
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 3: ROUTING & SCHEDULES -->
+    <div id="tab-routing" class="tab-pane">
+      <div class="card">
+        <div class="card-title">
+          <span>Configured Interval Schedulers</span>
+        </div>
+        <table class="data-table" id="table-schedules">
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Task Label</th>
+              <th>Report Type</th>
+              <th>Interval (Minutes)</th>
+              <th>Status</th>
+              <th>Last Run</th>
+              <th>Last Result</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody><!-- Populated via JS --></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>WhatsApp Report-to-Group Routing Rules</span>
+          <button class="btn btn-primary btn-sm" onclick="openAddRuleModal()">+ Add Routing Rule</button>
+        </div>
+        <table class="data-table" id="table-rules">
+          <thead>
+            <tr>
+              <th>Rule Name</th>
+              <th>Report Type</th>
+              <th>Target WhatsApp Groups / Numbers</th>
+              <th>Status</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody><!-- Populated via JS --></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- TAB 4: WHATSAPP LOGIN -->
+    <div id="tab-whatsapp" class="tab-pane">
+      <div class="card" style="max-width: 600px; margin: 0 auto; text-align: center;">
+        <div class="card-title" style="justify-content: center;">
+          <span>WhatsApp Web Pairing &amp; Session</span>
+        </div>
+        <div id="wa-status-text" style="font-weight: 700; margin-bottom: 1rem; color: var(--text-muted);">
+          Checking session...
+        </div>
+        <div id="wa-qr-container" style="display: none; margin-bottom: 1rem;">
+          <img id="wa-qr-img" src="" alt="WhatsApp QR Code" style="width: 280px; height: 280px; border-radius: 8px; border: 2px dashed var(--border-dark); padding: 5px;">
+          <p style="font-size: 0.85rem; color: var(--text-muted); margin-top: 0.5rem;">Scan this QR code with WhatsApp on your phone</p>
+        </div>
+        <div style="display: flex; gap: 0.5rem; justify-content: center;">
+          <button class="btn btn-primary" id="btn-wa-login" onclick="startWaLogin()">Scan QR Code</button>
+          <button class="btn btn-danger" id="btn-wa-logout" onclick="logoutWaSession()" style="display: none;">Disconnect Phone</button>
+          <button class="btn btn-secondary" onclick="checkWaStatus()">Refresh Status</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 5: SYSTEM LOGS -->
+    <div id="tab-logs" class="tab-pane">
+      <div class="card">
+        <div class="card-title">
+          <span>Real-Time Diagnostic Logs</span>
+          <div style="display: flex; gap: 0.5rem;">
+            <button class="btn btn-secondary btn-sm" onclick="loadLogs()">Refresh</button>
+            <button class="btn btn-danger btn-sm" onclick="cleanupLogs()">Purge Old Logs</button>
+          </div>
+        </div>
+        <pre id="log-console" style="background: #0f172a; color: #f8fafc; padding: 1rem; border-radius: var(--radius); font-family: 'JetBrains Mono', monospace; font-size: 0.82rem; height: 500px; overflow-y: scroll; line-height: 1.4;"></pre>
+      </div>
+    </div>
+  </main>
+
+  <!-- Add Rule Modal -->
+  <div class="modal-backdrop" id="modal-rule">
+    <div class="modal-content">
+      <div class="card-title">Add Dispatch Routing Rule</div>
+      <div class="form-group">
+        <label>Rule Name</label>
+        <input type="text" id="modal-rule-name" class="form-control" placeholder="e.g. TCR Outage Dispatch">
+      </div>
+      <div class="form-group">
+        <label>Report Type</label>
+        <select id="modal-rule-type" class="form-control">
+          <option value="fiber_node_alert">Fiber Node Outage Alert (45m)</option>
+          <option value="crm_outage">CRM Pending Outages (4h)</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Target WhatsApp Groups / Numbers</label>
+        <input type="text" id="modal-rule-targets" class="form-control" placeholder="NW Team TCR- REGION, +919633889430">
+      </div>
+      <div class="form-group">
+        <label>Description</label>
+        <input type="text" id="modal-rule-desc" class="form-control" placeholder="Optional notes">
+      </div>
+      <div style="display: flex; gap: 0.5rem; justify-content: flex-end; margin-top: 1.25rem;">
+        <button class="btn btn-secondary" onclick="closeAddRuleModal()">Cancel</button>
+        <button class="btn btn-primary" onclick="submitAddRule()">Save Rule</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // Tab Switching
+    function switchTab(tabId) {
+      document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
+      document.querySelectorAll('.tab-pane').forEach(pane => pane.classList.remove('active'));
+      event.currentTarget.classList.add('active');
+      document.getElementById('tab-' + tabId).classList.add('active');
+      if (tabId === 'routing') loadRoutingAndSchedules();
+      if (tabId === 'whatsapp') checkWaStatus();
+      if (tabId === 'logs') loadLogs();
+    }
+
+    // Status & Thresholds
+    async function loadStatus() {
+      try {
+        const res = await fetch('/api/status');
+        const data = await res.json();
+        document.getElementById('adl-thresh').value = data.thresholds.adl_min_tickets;
+        document.getElementById('adtv-thresh').value = data.thresholds.adtv_min_tickets;
+        document.getElementById('btn-master-scheduler').innerHTML = data.scheduler_enabled ? '<span>&#9208;</span> Scheduler: Active' : '<span>&#9654;</span> Scheduler: Paused';
+        
+        const waBadge = document.getElementById('badge-whatsapp-header');
+        if (data.whatsapp.status === 'authenticated') {
+          waBadge.className = 'badge badge-success';
+          waBadge.innerText = 'WhatsApp: Online';
+        } else {
+          waBadge.className = 'badge badge-danger';
+          waBadge.innerText = 'WhatsApp: Offline';
+        }
+      } catch (e) {
+        console.error('Status load error:', e);
+      }
+    }
+
+    async function toggleMasterScheduler() {
+      const res = await fetch('/api/scheduler/toggle', { method: 'POST' });
+      const data = await res.json();
+      loadStatus();
+    }
+
+    async function saveThresholds() {
+      const adl = parseInt(document.getElementById('adl-thresh').value);
+      const adtv = parseInt(document.getElementById('adtv-thresh').value);
+      await fetch('/api/fiber-node/thresholds', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ adl_min_tickets: adl, adtv_min_tickets: adtv })
+      });
+      alert('Thresholds saved successfully!');
+    }
+
+    // Fiber Node Execution
+    async function runFiberNodeCycleNow() {
+      const box = document.getElementById('fn-status-box');
+      box.innerText = 'Executing 45-min Fiber Node Outage Cycle... Please wait...';
+      try {
+        const res = await fetch('/api/fiber-node/run-now', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ send_whatsapp: true, download_fresh: true })
+        });
+        const data = await res.json();
+        box.innerText = `Cycle Finished: ${data.status} | Breached Nodes: ${data.total_breaches} | Dispatch: ${data.dispatch_status}`;
+        refreshFiberNodePreview();
+      } catch (e) {
+        box.innerText = 'Execution Error: ' + e.message;
+      }
+    }
+
+    async function testSendFiberNode() {
+      const target = document.getElementById('fn-test-target').value.trim();
+      if (!target) return alert('Please enter a target phone number or group name');
+      const box = document.getElementById('fn-status-box');
+      box.innerText = `Sending test alert to ${target}...`;
+      const res = await fetch('/api/fiber-node/send-to-phone', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: target })
+      });
+      const data = await res.json();
+      box.innerText = `Test Sent: ${data.status} to ${target}`;
+    }
+
+    function refreshFiberNodePreview() {
+      document.getElementById('img-fn-preview').src = '/output/Fiber_Node_Outage_Alert.jpg?t=' + Date.now();
+    }
+
+    // CRM Outages Execution
+    async function runCrmOutagesCycleNow() {
+      const box = document.getElementById('outage-status-box');
+      box.innerText = 'Executing 4-Hour CRM Outages Cycle... Please wait...';
+      try {
+        const res = await fetch('/api/crm-outage/run-now', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ send_whatsapp: true, download_fresh: true })
+        });
+        const data = await res.json();
+        box.innerText = `Cycle Finished: ${data.status} | Active Outages: ${data.total_outages} | Dispatch: ${data.dispatch_status}`;
+        refreshCrmOutagePreview();
+      } catch (e) {
+        box.innerText = 'Execution Error: ' + e.message;
+      }
+    }
+
+    async function testSendCrmOutages() {
+      const target = document.getElementById('outage-test-target').value.trim();
+      if (!target) return alert('Please enter a target phone number or group name');
+      const box = document.getElementById('outage-status-box');
+      box.innerText = `Sending test report to ${target}...`;
+      const res = await fetch('/api/crm-outage/send-to-phone', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: target })
+      });
+      const data = await res.json();
+      box.innerText = `Test Sent: ${data.status} to ${target}`;
+    }
+
+    function refreshCrmOutagePreview() {
+      document.getElementById('img-outage-preview').src = '/output/CRM_Pending_Outages_Report.jpg?t=' + Date.now();
+    }
+
+    // Routing & Schedules
+    async function loadRoutingAndSchedules() {
+      // Load Schedules
+      const resSched = await fetch('/api/schedules');
+      const schedules = await resSched.json();
+      const tbodySched = document.querySelector('#table-schedules tbody');
+      tbodySched.innerHTML = schedules.map(s => `
+        <tr>
+          <td>#${s.id}</td>
+          <td><strong>${s.label}</strong></td>
+          <td><code>${s.report_type}</code></td>
+          <td>${s.interval_minutes} mins</td>
+          <td><span class="badge ${s.is_enabled ? 'badge-success' : 'badge-danger'}">${s.is_enabled ? 'ENABLED' : 'PAUSED'}</span></td>
+          <td>${s.last_run || 'Never'}</td>
+          <td>${s.last_status || '-'}</td>
+          <td>
+            <button class="btn btn-secondary btn-sm" onclick="toggleSchedule(${s.id})">${s.is_enabled ? 'Pause' : 'Enable'}</button>
+          </td>
+        </tr>
+      `).join('');
+
+      // Load Rules
+      const resRules = await fetch('/api/dispatch-rules');
+      const rules = await resRules.json();
+      const tbodyRules = document.querySelector('#table-rules tbody');
+      tbodyRules.innerHTML = rules.map(r => `
+        <tr>
+          <td><strong>${r.rule_name}</strong></td>
+          <td><code>${r.report_type}</code></td>
+          <td>${r.target_recipients}</td>
+          <td><span class="badge ${r.is_enabled ? 'badge-success' : 'badge-danger'}">${r.is_enabled ? 'ACTIVE' : 'MUTED'}</span></td>
+          <td>
+            <button class="btn btn-secondary btn-sm" onclick="toggleRule(${r.id})">${r.is_enabled ? 'Mute' : 'Activate'}</button>
+            <button class="btn btn-danger btn-sm" onclick="deleteRule(${r.id})">Delete</button>
+          </td>
+        </tr>
+      `).join('');
+    }
+
+    async function toggleSchedule(id) {
+      await fetch(`/api/schedules/${id}/toggle`, { method: 'POST' });
+      loadRoutingAndSchedules();
+    }
+
+    async function toggleRule(id) {
+      await fetch(`/api/dispatch-rules/${id}/toggle`, { method: 'POST' });
+      loadRoutingAndSchedules();
+    }
+
+    async function deleteRule(id) {
+      if (!confirm('Delete this routing rule?')) return;
+      await fetch(`/api/dispatch-rules/${id}`, { method: 'DELETE' });
+      loadRoutingAndSchedules();
+    }
+
+    function openAddRuleModal() {
+      document.getElementById('modal-rule').classList.add('active');
+    }
+    function closeAddRuleModal() {
+      document.getElementById('modal-rule').classList.remove('active');
+    }
+    async function submitAddRule() {
+      const payload = {
+        rule_name: document.getElementById('modal-rule-name').value.trim(),
+        report_type: document.getElementById('modal-rule-type').value,
+        target_recipients: document.getElementById('modal-rule-targets').value.trim(),
+        description: document.getElementById('modal-rule-desc').value.trim()
+      };
+      if (!payload.rule_name || !payload.target_recipients) return alert('Rule Name and Targets are required');
+      await fetch('/api/dispatch-rules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      closeAddRuleModal();
+      loadRoutingAndSchedules();
+    }
+
+    // WhatsApp Auth
+    let waPollTimer = null;
+    async function checkWaStatus() {
+      const res = await fetch('/api/whatsapp/status');
+      const data = await res.json();
+      const txt = document.getElementById('wa-status-text');
+      const qrBox = document.getElementById('wa-qr-container');
+      const qrImg = document.getElementById('wa-qr-img');
+      const btnLogin = document.getElementById('btn-wa-login');
+      const btnLogout = document.getElementById('btn-wa-logout');
+
+      txt.innerText = `${data.status.toUpperCase()}: ${data.message}`;
+
+      if (data.status === 'authenticated') {
+        qrBox.style.display = 'none';
+        btnLogin.style.display = 'none';
+        btnLogout.style.display = 'inline-flex';
+        clearInterval(waPollTimer);
+      } else if (data.qr_available && data.qr_url) {
+        qrBox.style.display = 'block';
+        qrImg.src = data.qr_url;
+        btnLogin.style.display = 'none';
+        btnLogout.style.display = 'none';
+      } else {
+        qrBox.style.display = 'none';
+        btnLogin.style.display = 'inline-flex';
+        btnLogout.style.display = 'none';
+      }
+    }
+
+    async function startWaLogin() {
+      await fetch('/api/whatsapp/start-login', { method: 'POST' });
+      clearInterval(waPollTimer);
+      waPollTimer = setInterval(checkWaStatus, 2000);
+      checkWaStatus();
+    }
+
+    async function logoutWaSession() {
+      if (!confirm('Disconnect WhatsApp session?')) return;
+      await fetch('/api/whatsapp/logout', { method: 'POST' });
+      checkWaStatus();
+      loadStatus();
+    }
+
+    // Logs
+    async function loadLogs() {
+      const res = await fetch('/api/logs/view');
+      const data = await res.json();
+      const el = document.getElementById('log-console');
+      el.innerText = data.lines.join('\n');
+      el.scrollTop = el.scrollHeight;
+    }
+
+    async function cleanupLogs() {
+      await fetch('/api/logs/cleanup', { method: 'POST' });
+      alert('Old logs purged successfully');
+      loadLogs();
+    }
+
+    // Init on load
+    window.onload = function() {
+      loadStatus();
+    };
+  </script>
+</body>
+</html>

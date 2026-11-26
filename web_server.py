@@ -1,0 +1,435 @@
+"""
+web_server.py
+=============
+FastAPI Operations Server & 24/7 Scheduler for Outage Alert System.
+- Port: 8301 (configurable via PORT in .env)
+- WhatsApp Bot Port: 8300 (configurable via WHATSAPP_BOT_PORT in .env)
+- 24/7 Background Scheduler Loop (45-min Fiber Node checks & 4-hour CRM Outage reports).
+- Thread-safe FIFO dispatch queue to prevent browser profile collision.
+- REST API for live monitoring, manual triggers, routing rules, and thresholds.
+- WhatsApp QR scan authentication management.
+- Real-time diagnostic logs viewer.
+"""
+
+import asyncio
+import os
+import sys
+import threading
+import time
+from contextlib import asynccontextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+import db_manager
+import logger_setup
+from config import (
+    BASE_DIR,
+    CRM_OUTAGE_ALERT_IMAGE_PATH,
+    DEFAULT_REGION_ID,
+    DEFAULT_REGION_NAME,
+    FIBER_NODE_ALERT_IMAGE_PATH,
+    OUTPUT_DIR,
+    PORT,
+    TARGET_REGION,
+)
+from crm_outage_engine import execute_crm_outages_cycle
+from fiber_node_engine import execute_fiber_node_alert_cycle
+from scheduler_utils import is_interval_due
+from whatsapp_auth_manager import cancel_login, get_whatsapp_status, logout_session, start_login_flow
+from whatsapp_sender import flash_report_image
+
+# Initialize Central Logging & Database
+logger_setup.init_logging()
+db_manager.init_db()
+
+# Lifespan Management for Background Scheduler
+_scheduler_task: Optional[asyncio.Task] = None
+_cycle_lock = asyncio.Lock()
+
+
+async def background_scheduler_loop():
+    print("[Scheduler] 24/7 Outage Alert Background Scheduler started.")
+    while True:
+        try:
+            await asyncio.sleep(20)
+
+            if db_manager.get_setting("scheduler_enabled", "1") != "1":
+                continue
+
+            schedules = db_manager.get_schedule_times()
+            now = datetime.now()
+
+            for sched in schedules:
+                if not sched.get("is_enabled", 1):
+                    continue
+
+                sched_id = sched["id"]
+                rpt_type = sched.get("report_type", "")
+                interval = sched.get("interval_minutes", 45)
+                last_run = sched.get("last_run")
+
+                if is_interval_due(last_run, interval, now=now):
+                    print(f"\n[Scheduler] Due trigger reached for '{sched.get('label', rpt_type)}' (Interval: {interval}m)!")
+                    async with _cycle_lock:
+                        try:
+                            if rpt_type == "fiber_node_alert":
+                                res = await asyncio.to_thread(
+                                    execute_fiber_node_alert_cycle,
+                                    region_id=sched.get("region_id", DEFAULT_REGION_ID),
+                                    download_fresh=True,
+                                    send_whatsapp=True,
+                                )
+                            elif rpt_type == "crm_outage":
+                                res = await asyncio.to_thread(
+                                    execute_crm_outages_cycle,
+                                    region_id=sched.get("region_id", DEFAULT_REGION_ID),
+                                    download_fresh=True,
+                                    send_whatsapp=True,
+                                )
+                            else:
+                                res = {"status": "UNKNOWN_TYPE"}
+
+                            status_str = res.get("status", "SUCCESS")
+                            db_manager.update_schedule_last_run(sched_id, status=status_str)
+                            print(f"[Scheduler] Slot #{sched_id} completed: {status_str}")
+                        except Exception as cycle_err:
+                            print(f"[Scheduler Error] Slot #{sched_id} failed: {cycle_err}")
+                            db_manager.update_schedule_last_run(sched_id, status=f"ERROR: {cycle_err}")
+
+        except asyncio.CancelledError:
+            print("[Scheduler] Scheduler loop cancelled.")
+            break
+        except Exception as e:
+            print(f"[Scheduler Loop Fatal] {e}")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global _scheduler_task
+    _scheduler_task = asyncio.create_task(background_scheduler_loop())
+    yield
+    if _scheduler_task:
+        _scheduler_task.cancel()
+        try:
+            await _scheduler_task
+        except asyncio.CancelledError:
+            pass
+
+
+app = FastAPI(title="Asianet Outage Alert & Notification System", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/output", StaticFiles(directory=str(OUTPUT_DIR)), name="output")
+
+
+# --- Pydantic Payloads ---
+
+class ThresholdPayload(BaseModel):
+    region_id: str = DEFAULT_REGION_ID
+    adl_min_tickets: int
+    adtv_min_tickets: int
+
+
+class DispatchRulePayload(BaseModel):
+    region_id: str = DEFAULT_REGION_ID
+    rule_name: str
+    report_type: str
+    target_recipients: str
+    description: Optional[str] = ""
+    is_enabled: Optional[int] = 1
+
+
+class SchedulePayload(BaseModel):
+    interval_minutes: int
+    label: str
+    is_enabled: Optional[int] = 1
+
+
+class TestSendPayload(BaseModel):
+    target: str
+
+
+# --- Web UI Endpoint ---
+
+@app.get("/", response_class=HTMLResponse)
+def serve_dashboard():
+    template_path = BASE_DIR / "templates" / "index.html"
+    if template_path.exists():
+        return template_path.read_text(encoding="utf-8")
+    return "<h1>Outage Alert System Active</h1><p>Dashboard template loading...</p>"
+
+
+# --- System Status Endpoints ---
+
+@app.get("/api/status")
+def get_system_status():
+    schedules = db_manager.get_schedule_times()
+    rules = db_manager.get_dispatch_rules()
+    thresh = db_manager.get_thresholds()
+    sched_enabled = db_manager.get_setting("scheduler_enabled", "1") == "1"
+    wa_status = get_whatsapp_status()
+
+    return {
+        "status": "OK",
+        "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "scheduler_enabled": sched_enabled,
+        "region": DEFAULT_REGION_NAME,
+        "thresholds": thresh,
+        "schedules": schedules,
+        "rules_count": len(rules),
+        "whatsapp": wa_status,
+        "images": {
+            "fiber_node_alert": f"/output/{FIBER_NODE_ALERT_IMAGE_PATH.name}" if FIBER_NODE_ALERT_IMAGE_PATH.exists() else None,
+            "crm_outage": f"/output/{CRM_OUTAGE_ALERT_IMAGE_PATH.name}" if CRM_OUTAGE_ALERT_IMAGE_PATH.exists() else None,
+        }
+    }
+
+
+@app.post("/api/scheduler/toggle")
+def toggle_scheduler():
+    curr = db_manager.get_setting("scheduler_enabled", "1")
+    new_state = "0" if curr == "1" else "1"
+    db_manager.set_setting("scheduler_enabled", new_state)
+    return {"scheduler_enabled": new_state == "1"}
+
+
+# --- 1. Fiber Node Outage Alert Endpoints ---
+
+@app.get("/api/fiber-node/status")
+def get_fiber_node_status():
+    thresh = db_manager.get_thresholds()
+    image_exists = FIBER_NODE_ALERT_IMAGE_PATH.exists()
+    return {
+        "thresholds": thresh,
+        "image_url": f"/output/{FIBER_NODE_ALERT_IMAGE_PATH.name}?t={int(time.time())}" if image_exists else None,
+        "image_exists": image_exists,
+    }
+
+
+@app.post("/api/fiber-node/run-now")
+async def run_fiber_node_now(request: Request):
+    data = await request.json() if (await request.body()) else {}
+    send_wa = data.get("send_whatsapp", True)
+    download_fresh = data.get("download_fresh", True)
+
+    async with _cycle_lock:
+        res = await asyncio.to_thread(
+            execute_fiber_node_alert_cycle,
+            region_id=DEFAULT_REGION_ID,
+            download_fresh=download_fresh,
+            send_whatsapp=send_wa,
+        )
+    return res
+
+
+@app.post("/api/fiber-node/send-to-phone")
+async def send_fiber_node_to_phone(payload: TestSendPayload):
+    target = payload.target.strip()
+    if not target:
+        raise HTTPException(status_code=400, detail="Target phone number or group name required.")
+
+    async with _cycle_lock:
+        res = await asyncio.to_thread(
+            execute_fiber_node_alert_cycle,
+            region_id=DEFAULT_REGION_ID,
+            download_fresh=False,
+            send_whatsapp=False,
+        )
+        if FIBER_NODE_ALERT_IMAGE_PATH.exists():
+            success = await asyncio.to_thread(
+                flash_report_image,
+                [FIBER_NODE_ALERT_IMAGE_PATH],
+                target_recipients=[target],
+                follow_up_texts=[res.get("alert_text", "")],
+            )
+            return {"status": "OK" if success else "ERROR", "sent_to": target}
+        raise HTTPException(status_code=500, detail="Report image was not generated.")
+
+
+@app.post("/api/fiber-node/thresholds")
+def set_fiber_node_thresholds(payload: ThresholdPayload):
+    db_manager.update_thresholds(
+        region_id=payload.region_id,
+        adl_min=payload.adl_min_tickets,
+        adtv_min=payload.adtv_min_tickets,
+    )
+    return {"status": "OK", "thresholds": db_manager.get_thresholds(payload.region_id)}
+
+
+# --- 2. CRM Pending Outages Endpoints ---
+
+@app.get("/api/crm-outage/status")
+def get_crm_outage_status():
+    image_exists = CRM_OUTAGE_ALERT_IMAGE_PATH.exists()
+    return {
+        "image_url": f"/output/{CRM_OUTAGE_ALERT_IMAGE_PATH.name}?t={int(time.time())}" if image_exists else None,
+        "image_exists": image_exists,
+    }
+
+
+@app.post("/api/crm-outage/run-now")
+async def run_crm_outage_now(request: Request):
+    data = await request.json() if (await request.body()) else {}
+    send_wa = data.get("send_whatsapp", True)
+    download_fresh = data.get("download_fresh", True)
+
+    async with _cycle_lock:
+        res = await asyncio.to_thread(
+            execute_crm_outages_cycle,
+            region_id=DEFAULT_REGION_ID,
+            download_fresh=download_fresh,
+            send_whatsapp=send_wa,
+        )
+    return res
+
+
+@app.post("/api/crm-outage/send-to-phone")
+async def send_crm_outage_to_phone(payload: TestSendPayload):
+    target = payload.target.strip()
+    if not target:
+        raise HTTPException(status_code=400, detail="Target phone number or group name required.")
+
+    async with _cycle_lock:
+        res = await asyncio.to_thread(
+            execute_crm_outages_cycle,
+            region_id=DEFAULT_REGION_ID,
+            download_fresh=False,
+            send_whatsapp=False,
+        )
+        if CRM_OUTAGE_ALERT_IMAGE_PATH.exists():
+            success = await asyncio.to_thread(
+                flash_report_image,
+                [CRM_OUTAGE_ALERT_IMAGE_PATH],
+                target_recipients=[target],
+                follow_up_texts=[res.get("alert_text", "")],
+            )
+            return {"status": "OK" if success else "ERROR", "sent_to": target}
+        raise HTTPException(status_code=500, detail="Outage report image was not generated.")
+
+
+# --- 3. Dispatch Rules Endpoints ---
+
+@app.get("/api/dispatch-rules")
+def list_rules():
+    return db_manager.get_dispatch_rules()
+
+
+@app.post("/api/dispatch-rules")
+def create_rule(payload: DispatchRulePayload):
+    rule_id = db_manager.add_dispatch_rule(
+        region_id=payload.region_id,
+        rule_name=payload.rule_name,
+        report_type=payload.report_type,
+        target_recipients=payload.target_recipients,
+        description=payload.description or "",
+    )
+    return {"status": "OK", "rule_id": rule_id}
+
+
+@app.put("/api/dispatch-rules/{rule_id}")
+def edit_rule(rule_id: int, payload: DispatchRulePayload):
+    db_manager.update_dispatch_rule(
+        rule_id=rule_id,
+        rule_name=payload.rule_name,
+        report_type=payload.report_type,
+        target_recipients=payload.target_recipients,
+        description=payload.description or "",
+        is_enabled=payload.is_enabled if payload.is_enabled is not None else 1,
+    )
+    return {"status": "OK"}
+
+
+@app.post("/api/dispatch-rules/{rule_id}/toggle")
+def toggle_rule(rule_id: int):
+    new_state = db_manager.toggle_dispatch_rule(rule_id)
+    return {"status": "OK", "is_enabled": new_state}
+
+
+@app.delete("/api/dispatch-rules/{rule_id}")
+def delete_rule(rule_id: int):
+    db_manager.delete_dispatch_rule(rule_id)
+    return {"status": "OK"}
+
+
+# --- 4. Schedules Endpoints ---
+
+@app.get("/api/schedules")
+def list_schedules():
+    return db_manager.get_schedule_times()
+
+
+@app.put("/api/schedules/{schedule_id}")
+def edit_schedule(schedule_id: int, payload: SchedulePayload):
+    db_manager.update_schedule_time(
+        schedule_id=schedule_id,
+        interval_minutes=payload.interval_minutes,
+        label=payload.label,
+        is_enabled=payload.is_enabled if payload.is_enabled is not None else 1,
+    )
+    return {"status": "OK"}
+
+
+@app.post("/api/schedules/{schedule_id}/toggle")
+def toggle_schedule(schedule_id: int):
+    new_state = db_manager.toggle_schedule_time(schedule_id)
+    return {"status": "OK", "is_enabled": new_state}
+
+
+# --- 5. WhatsApp Web Session Endpoints ---
+
+@app.get("/api/whatsapp/status")
+def api_whatsapp_status():
+    return get_whatsapp_status()
+
+
+@app.post("/api/whatsapp/start-login")
+def api_start_login():
+    return start_login_flow()
+
+
+@app.post("/api/whatsapp/cancel-login")
+def api_cancel_login():
+    return cancel_login()
+
+
+@app.post("/api/whatsapp/logout")
+def api_logout():
+    return logout_session()
+
+
+# --- 6. Logs & Diagnostics Endpoints ---
+
+@app.get("/api/logs/files")
+def api_log_files():
+    return logger_setup.get_log_files()
+
+
+@app.get("/api/logs/view")
+def api_view_log(filename: Optional[str] = None):
+    return logger_setup.read_log_file(filename=filename, max_lines=300)
+
+
+@app.post("/api/logs/cleanup")
+def api_cleanup_logs():
+    purged = logger_setup.cleanup_old_logs(retention_days=3)
+    return {"status": "OK", "purged_files": purged}
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("web_server:app", host="0.0.0.0", port=PORT, reload=True)

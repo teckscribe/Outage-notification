@@ -1,0 +1,50 @@
+# ==============================================================================
+# Git Ignore - Asianet Outage Alert System
+# ==============================================================================
+
+# Secrets & Environment Variables (CRITICAL)
+.env
+.env.local
+.env.*
+!.env.example
+
+# Python cache & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+.vene/
+ENV/
+*.egg-info/
+dist/
+build/
+
+# Runtime SQLite Database & User Data
+data/
+*.db
+*.sqlite
+*.sqlite3
+
+# Playwright & WhatsApp Session Profile Lockfiles
+whatsapp_session/
+*.lock
+*Singleton*
+lockfile
+
+# Generated Outputs & Temporary Reports
+output/
+!output/.gitkeep
+logs/
+!logs/.gitkeep
+*.tmp
+
+# Operating System & IDE Artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
