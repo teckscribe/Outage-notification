@@ -446,6 +446,10 @@ def set_fiber_node_thresholds(payload: ThresholdPayload):
         adl_min=payload.adl_min_tickets,
         adtv_min=payload.adtv_min_tickets,
     )
+    try:
+        (OUTPUT_DIR / "fiber_node_messages.json").unlink(missing_ok=True)
+    except Exception:
+        pass
     return {"status": "OK", "thresholds": db_manager.get_thresholds(payload.region_id)}
 
 

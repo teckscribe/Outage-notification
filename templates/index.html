@@ -370,51 +370,35 @@
 
     <!-- TAB 1: FIBER NODE OUTAGES -->
     <div id="tab-fibernode" class="tab-pane active">
-      <div class="grid-2">
-        <!-- Controls Card -->
-        <div class="card">
-          <div class="card-title">
-            <span>Alert Threshold Controls</span>
-            <span class="badge badge-warning">45-min interval</span>
+      <!-- Controls Card -->
+      <div class="card">
+        <div class="card-title">
+          <span>Alert Threshold Controls</span>
+        </div>
+        <div style="display: flex; gap: 1rem; margin-bottom: 1rem;">
+          <div class="form-group" style="flex: 1;">
+            <label>ADL Min Tickets (Threshold)</label>
+            <input type="number" id="adl-thresh" class="form-control" value="3" min="1">
           </div>
-          <div style="display: flex; gap: 1rem; margin-bottom: 1rem;">
-            <div class="form-group" style="flex: 1;">
-              <label>ADL Min Tickets (Threshold)</label>
-              <input type="number" id="adl-thresh" class="form-control" value="3" min="1">
-            </div>
-            <div class="form-group" style="flex: 1;">
-              <label>ADTv Min Tickets (Threshold)</label>
-              <input type="number" id="adtv-thresh" class="form-control" value="5" min="1">
-            </div>
-          </div>
-          <div style="display: flex; gap: 0.5rem; margin-bottom: 1.25rem;">
-            <button class="btn btn-secondary btn-sm" onclick="saveThresholds()">Save Thresholds</button>
-            <button class="btn btn-primary" onclick="runFiberNodeCycleNow()">
-              <span>&#9889;</span> Run &amp; Send Alert Now
-            </button>
-          </div>
-          <hr style="border: none; border-top: 1px solid var(--border); margin: 1rem 0;">
-          <div class="card-title" style="font-size: 0.95rem;">Test Send To Phone / Group</div>
-          <div style="display: flex; gap: 0.5rem;">
-            <input type="text" id="fn-test-target" class="form-control" placeholder="+919633889430 or Group Name">
-            <button class="btn btn-accent" onclick="testSendFiberNode()">Send Test</button>
+          <div class="form-group" style="flex: 1;">
+            <label>ADTv Min Tickets (Threshold)</label>
+            <input type="number" id="adtv-thresh" class="form-control" value="5" min="1">
           </div>
         </div>
-
-        <!-- Info / Status Card -->
-        <div class="card">
-          <div class="card-title">Fiber Node Rule Logic</div>
-          <p style="font-size: 0.88rem; color: var(--text-muted); margin-bottom: 0.75rem;">
-            The 45-minute background loop connects directly to Softcode CRM, pulls raw pending complaints for <strong>ADL Broadband (RFCRM014)</strong> and <strong>ADTv Digital TV (RFCRM015)</strong>, and groups records by <code>FIBRENODE</code>.
-          </p>
-          <ul style="font-size: 0.88rem; color: var(--text-main); margin-left: 1.25rem; margin-bottom: 0.75rem;">
-            <li><strong>ADL Broadband Alert:</strong> Any Fiber Node with <strong>&ge; 3 pending complaints</strong>.</li>
-            <li><strong>ADTv Digital TV Alert:</strong> Any Fiber Node with <strong>&ge; 5 pending complaints</strong>.</li>
-            <li><strong>Delivery:</strong> Dispatches high-res Retina JPEG card + WhatsApp formatted ticket summary.</li>
-          </ul>
-          <div id="fn-status-box" style="padding: 0.75rem; background: var(--bg-main); border-radius: var(--radius); font-size: 0.82rem; font-family: 'JetBrains Mono', monospace;">
-            Status: Ready. Click 'Run &amp; Send Alert Now' to execute.
-          </div>
+        <div style="display: flex; gap: 0.5rem; margin-bottom: 1.25rem;">
+          <button class="btn btn-secondary btn-sm" onclick="saveThresholds()">Save Thresholds</button>
+          <button class="btn btn-primary" onclick="runFiberNodeCycleNow()">
+            <span>&#9889;</span> Run &amp; Send Alert Now
+          </button>
+        </div>
+        <hr style="border: none; border-top: 1px solid var(--border); margin: 1rem 0;">
+        <div class="card-title" style="font-size: 0.95rem;">Test Send To Phone / Group</div>
+        <div style="display: flex; gap: 0.5rem;">
+          <input type="text" id="fn-test-target" class="form-control" placeholder="+919633889430 or Group Name">
+          <button class="btn btn-accent" onclick="testSendFiberNode()">Send Test</button>
+        </div>
+        <div id="fn-status-box" style="margin-top: 1rem; padding: 0.75rem; background: var(--bg-main); border-radius: var(--radius); font-size: 0.82rem; font-family: 'JetBrains Mono', monospace;">
+          Status: Ready. Click 'Run &amp; Send Alert Now' to execute.
         </div>
       </div>
 
@@ -432,36 +416,23 @@
 
     <!-- TAB 2: CRM PENDING OUTAGES -->
     <div id="tab-crmoutages" class="tab-pane">
-      <div class="grid-2">
-        <div class="card">
-          <div class="card-title">
-            <span>CRM pending Outages Operations</span>
-            <span class="badge badge-warning">4-hour interval</span>
-          </div>
-          <p style="font-size: 0.88rem; color: var(--text-muted); margin-bottom: 1rem;">
-            Downloads active network outages logged in Softcode CRMS: <strong>ADL Broadband (RFCRM017)</strong> and <strong>ADTv Digital TV (RFCRM018)</strong>, compiling Outage IDs, impacted Fiber Nodes, and restoration ETAs.
-          </p>
-          <div style="display: flex; gap: 0.5rem; margin-bottom: 1.25rem;">
-            <button class="btn btn-primary" onclick="runCrmOutagesCycleNow()">
-              <span>&#9889;</span> Run Outages Cycle Now
-            </button>
-          </div>
-          <hr style="border: none; border-top: 1px solid var(--border); margin: 1rem 0;">
-          <div class="card-title" style="font-size: 0.95rem;">Test Send To Phone / Group</div>
-          <div style="display: flex; gap: 0.5rem;">
-            <input type="text" id="outage-test-target" class="form-control" placeholder="+919633889430 or Group Name">
-            <button class="btn btn-accent" onclick="testSendCrmOutages()">Send Test</button>
-          </div>
+      <div class="card">
+        <div class="card-title">
+          <span>CRM pending Outages Operations</span>
         </div>
-
-        <div class="card">
-          <div class="card-title">Outage Report Details</div>
-          <p style="font-size: 0.88rem; color: var(--text-muted); margin-bottom: 0.75rem;">
-            Pulls all non-closed outage tickets, extracting affected Fiber Nodes, Area, Center, Problem Types, Logged Times, and Child Ticket Counts.
-          </p>
-          <div id="outage-status-box" style="padding: 0.75rem; background: var(--bg-main); border-radius: var(--radius); font-size: 0.82rem; font-family: 'JetBrains Mono', monospace;">
-            Status: Ready. Click 'Run Outages Cycle Now' to execute.
-          </div>
+        <div style="display: flex; gap: 0.5rem; margin-bottom: 1.25rem;">
+          <button class="btn btn-primary" onclick="runCrmOutagesCycleNow()">
+            <span>&#9889;</span> Run Outages Cycle Now
+          </button>
+        </div>
+        <hr style="border: none; border-top: 1px solid var(--border); margin: 1rem 0;">
+        <div class="card-title" style="font-size: 0.95rem;">Test Send To Phone / Group</div>
+        <div style="display: flex; gap: 0.5rem;">
+          <input type="text" id="outage-test-target" class="form-control" placeholder="+919633889430 or Group Name">
+          <button class="btn btn-accent" onclick="testSendCrmOutages()">Send Test</button>
+        </div>
+        <div id="outage-status-box" style="margin-top: 1rem; padding: 0.75rem; background: var(--bg-main); border-radius: var(--radius); font-size: 0.82rem; font-family: 'JetBrains Mono', monospace;">
+          Status: Ready. Click 'Run Outages Cycle Now' to execute.
         </div>
       </div>
 
@@ -702,7 +673,8 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ adl_min_tickets: adl, adtv_min_tickets: adtv })
       });
-      alert('Thresholds saved successfully!');
+      loadFiberNodePreview();
+      showToastNotification('Thresholds saved successfully!', 'success');
     }
 
     // WhatsApp Markdown and Preview Renderers
