@@ -104,8 +104,8 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=$ACTUAL_USER
-WorkingDirectory="$APP_DIR"
-ExecStart=/bin/bash -c "cd '$APP_DIR' && exec ./.venv/bin/python main.py --server"
+WorkingDirectory=$ACTUAL_HOME
+ExecStart=/bin/bash -c "cd '$APP_DIR' && exec '$APP_DIR/.venv/bin/python' main.py --server"
 Restart=always
 RestartSec=10
 TimeoutStartSec=60

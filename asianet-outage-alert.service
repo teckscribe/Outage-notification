@@ -7,8 +7,8 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=psms
-WorkingDirectory="/home/psms/Outage Notification"
-ExecStart=/bin/bash -c "cd '/home/psms/Outage Notification' && exec ./.venv/bin/python main.py --server"
+WorkingDirectory=/home/psms
+ExecStart=/bin/bash -c "cd '/home/psms/Outage Notification' && exec '/home/psms/Outage Notification/.venv/bin/python' main.py --server"
 Restart=always
 RestartSec=10
 TimeoutStartSec=60
