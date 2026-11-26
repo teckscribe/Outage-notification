@@ -139,12 +139,12 @@ def init_db():
             c.execute("""
             INSERT INTO dispatch_rules (region_id, rule_name, report_type, target_recipients, description, is_enabled, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, 1, ?, ?)
-            """, (DEFAULT_REGION_ID, "45-min Fiber Node Outage Alert", "fiber_node_alert", recipients_str, "Alerts when ADL >= 3 or ADTv >= 5 on any Fiber Node", now_str, now_str))
+            """, (DEFAULT_REGION_ID, "Fiber Node Complaint Check", "fiber_node_alert", recipients_str, "Alerts when ADL >= 3 or ADTv >= 5 on any Fiber Node", now_str, now_str))
 
             c.execute("""
             INSERT INTO dispatch_rules (region_id, rule_name, report_type, target_recipients, description, is_enabled, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, 1, ?, ?)
-            """, (DEFAULT_REGION_ID, "4-hour CRM Pending Outages Report", "crm_outage", recipients_str, "Summary of active/pending CRM outages across ADL & ADTv", now_str, now_str))
+            """, (DEFAULT_REGION_ID, "CRM pending Outages Report", "crm_outage", recipients_str, "Summary of active/pending CRM outages across ADL & ADTv", now_str, now_str))
 
         # Seed Default Schedules if empty
         c.execute("SELECT COUNT(*) FROM schedule_times WHERE region_id = ?", (DEFAULT_REGION_ID,))
@@ -152,12 +152,34 @@ def init_db():
             c.execute("""
             INSERT INTO schedule_times (region_id, report_type, interval_minutes, label, is_enabled, created_at)
             VALUES (?, ?, ?, ?, 1, ?)
-            """, (DEFAULT_REGION_ID, "fiber_node_alert", FIBER_NODE_INTERVAL_MINUTES, "45-Minute Fiber Node Complaint Check", now_str))
+            """, (DEFAULT_REGION_ID, "fiber_node_alert", FIBER_NODE_INTERVAL_MINUTES, "Fiber Node Complaint Check", now_str))
 
             c.execute("""
             INSERT INTO schedule_times (region_id, report_type, interval_minutes, label, is_enabled, created_at)
             VALUES (?, ?, ?, ?, 1, ?)
-            """, (DEFAULT_REGION_ID, "crm_outage", OUTAGE_REPORT_INTERVAL_HOURS * 60, "4-Hour CRM Outages Report", now_str))
+            """, (DEFAULT_REGION_ID, "crm_outage", OUTAGE_REPORT_INTERVAL_HOURS * 60, "CRM pending Outages Report", now_str))
+
+        # Automatically migrate/rename existing schedule labels and rule names
+        c.execute("""
+        UPDATE schedule_times 
+        SET label = 'Fiber Node Complaint Check' 
+        WHERE label IN ('45-Minute Fiber Node Complaint Check', 'Fiber Node Outage Alert')
+        """)
+        c.execute("""
+        UPDATE schedule_times 
+        SET label = 'CRM pending Outages Report' 
+        WHERE label IN ('4-Hour CRM Outages Report', '4-hour CRM Pending Outages Report')
+        """)
+        c.execute("""
+        UPDATE dispatch_rules 
+        SET rule_name = 'Fiber Node Complaint Check' 
+        WHERE rule_name IN ('45-min Fiber Node Outage Alert', '45-Minute Fiber Node Outage Alert')
+        """)
+        c.execute("""
+        UPDATE dispatch_rules 
+        SET rule_name = 'CRM pending Outages Report' 
+        WHERE rule_name IN ('4-hour CRM Pending Outages Report', '4-Hour CRM Outages Report')
+        """)
 
         conn.commit()
         conn.close()

@@ -322,7 +322,7 @@
         <div class="brand-icon">&#128680;</div>
         <div class="brand-text">
           <h1>Asianet Outage Alert System</h1>
-          <p>45-Minute Fiber Node Outage Alerter & 4-Hour CRM Outages Dispatcher</p>
+          <p>Fiber Node Complaint Check &amp; CRM pending Outages Report</p>
         </div>
       </div>
       <div class="header-actions">
@@ -338,10 +338,10 @@
   <main>
     <div class="tabs-header">
       <button class="tab-btn active" onclick="switchTab('fibernode')">
-        <span>&#128680; Fiber Node Alerts (45m)</span>
+        <span>&#128680; Fiber Node Complaint Check</span>
       </button>
       <button class="tab-btn" onclick="switchTab('crmoutages')">
-        <span>&#9889; CRM Pending Outages (4h)</span>
+        <span>&#9889; CRM pending Outages Report</span>
       </button>
       <button class="tab-btn" onclick="switchTab('routing')">
         <span>&#9201; Auto Schedule &amp; Routing</span>
@@ -421,7 +421,7 @@
       <div class="grid-2">
         <div class="card">
           <div class="card-title">
-            <span>4-Hour CRM Outages Operations</span>
+            <span>CRM pending Outages Operations</span>
             <span class="badge badge-warning">4-hour interval</span>
           </div>
           <p style="font-size: 0.88rem; color: var(--text-muted); margin-bottom: 1rem;">
@@ -554,14 +554,14 @@
       <input type="hidden" id="modal-sched-id" value="">
       <div class="form-group">
         <label>Task Label</label>
-        <input type="text" id="modal-sched-label" class="form-control" placeholder="e.g. 45-Minute Fiber Node Complaint Check">
+        <input type="text" id="modal-sched-label" class="form-control" placeholder="e.g. Fiber Node Complaint Check">
       </div>
       <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
         <div class="form-group">
           <label>Report Type</label>
           <select id="modal-sched-type" class="form-control">
-            <option value="fiber_node_alert">Fiber Node Outage Alert (45m)</option>
-            <option value="crm_outage">CRM Pending Outages (4h)</option>
+            <option value="fiber_node_alert">Fiber Node Complaint Check</option>
+            <option value="crm_outage">CRM pending Outages Report</option>
           </select>
         </div>
         <div class="form-group">
@@ -619,8 +619,8 @@
       <div class="form-group">
         <label>Report Type</label>
         <select id="modal-rule-type" class="form-control">
-          <option value="fiber_node_alert">Fiber Node Outage Alert (45m)</option>
-          <option value="crm_outage">CRM Pending Outages (4h)</option>
+          <option value="fiber_node_alert">Fiber Node Complaint Check</option>
+          <option value="crm_outage">CRM pending Outages Report</option>
         </select>
       </div>
       <div class="form-group">
@@ -766,7 +766,7 @@
     // Fiber Node Execution
     async function runFiberNodeCycleNow() {
       const box = document.getElementById('fn-status-box');
-      box.innerText = 'Executing 45-min Fiber Node Outage Cycle... Please wait...';
+      box.innerText = 'Executing Fiber Node Complaint Check... Please wait...';
       try {
         const res = await fetch('/api/fiber-node/run-now', {
           method: 'POST',
@@ -798,7 +798,7 @@
     // CRM Outages Execution
     async function runCrmOutagesCycleNow() {
       const box = document.getElementById('outage-status-box');
-      box.innerText = 'Executing 4-Hour CRM Outages Cycle... Please wait...';
+      box.innerText = 'Executing CRM pending Outages Report... Please wait...';
       try {
         const res = await fetch('/api/crm-outage/run-now', {
           method: 'POST',
