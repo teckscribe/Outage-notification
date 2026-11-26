@@ -522,6 +522,7 @@ def execute_fiber_node_alert_cycle(
 
     # 6. Dispatch to WhatsApp if enabled (TEXT ONLY, NO IMAGE as requested)
     dispatch_status = "SKIPPED"
+    dispatch_ok = True
     if send_whatsapp:
         rules = db_manager.get_dispatch_rules(region_id, report_type="fiber_node_alert")
         enabled_rules = [r for r in rules if r.get("is_enabled", 1) == 1]
@@ -535,11 +536,14 @@ def execute_fiber_node_alert_cycle(
         if all_targets:
             if alert_messages:
                 print(f"  [+] Dispatched {len(alert_messages)} separate text alert(s) to {len(all_targets)} recipient(s) (no image sent)...")
-                send_whatsapp_text_messages(
+                dispatch_ok = bool(send_whatsapp_text_messages(
                     alert_messages,
                     target_recipients=all_targets,
-                )
-                dispatch_status = f"SENT {len(alert_messages)} text message(s) to {len(all_targets)} recipient(s)"
+                ))
+                if dispatch_ok:
+                    dispatch_status = f"SENT {len(alert_messages)} text message(s) to {len(all_targets)} recipient(s)"
+                else:
+                    dispatch_status = f"FAILED to deliver {len(alert_messages)} text message(s) to {len(all_targets)} recipient(s) (check WhatsApp session / logs)"
             else:
                 dispatch_status = "CLEAN (No nodes breached; alert suppressed)"
                 print("  [+] No Fiber Nodes breached threshold. Alert dispatch suppressed.")
@@ -561,7 +565,8 @@ def execute_fiber_node_alert_cycle(
 
     print(f"[CYCLE END] Result: {dispatch_status}\n")
     return {
-        "status": "OK",
+        "status": "OK" if dispatch_ok else "ERROR",
+        "message": "" if dispatch_ok else dispatch_status,
         "total_breaches": total_breaches,
         "adl_breaches": analysis["total_adl_nodes"],
         "adtv_breaches": analysis["total_adtv_nodes"],

@@ -811,28 +811,36 @@ _recent_sent_hashes: Dict[str, float] = {}
 MESSAGE_DEDUPLICATION_WINDOW_SECONDS = 90
 
 
+_dedup_lock = threading.Lock()
+
+
+def _payload_hash(messages: List[str], recipients: List[str]) -> str:
+    import hashlib
+    combined = "|".join(sorted(str(r) for r in recipients)) + "::" + "\n---\n".join(messages)
+    return hashlib.md5(combined.encode("utf-8")).hexdigest()
+
+
 def is_duplicate_send(messages: List[str], recipients: List[str]) -> bool:
     """
-    Checks if identical messages were dispatched to the exact same recipients within the cooldown window.
-    Prevents duplicate WhatsApp dispatching when users click Run Now multiple times.
+    Checks if identical messages were SUCCESSFULLY dispatched to the exact same recipients
+    within the cooldown window. Does not record anything (see mark_sent) so that a failed
+    send can be retried immediately.
     """
-    import hashlib
-    combined = "|".join(sorted(recipients)) + "::" + "\n---\n".join(messages)
-    payload_hash = hashlib.md5(combined.encode("utf-8")).hexdigest()
+    payload_hash = _payload_hash(messages, recipients)
     now = time.time()
+    with _dedup_lock:
+        # Clean entries older than 300s
+        for h in list(_recent_sent_hashes.keys()):
+            if now - _recent_sent_hashes[h] > 300:
+                _recent_sent_hashes.pop(h, None)
+        last = _recent_sent_hashes.get(payload_hash)
+        return last is not None and (now - last) < MESSAGE_DEDUPLICATION_WINDOW_SECONDS
 
-    # Clean entries older than 300s
-    for h in list(_recent_sent_hashes.keys()):
-        if now - _recent_sent_hashes[h] > 300:
-            _recent_sent_hashes.pop(h, None)
 
-    if payload_hash in _recent_sent_hashes:
-        elapsed = now - _recent_sent_hashes[payload_hash]
-        if elapsed < MESSAGE_DEDUPLICATION_WINDOW_SECONDS:
-            return True
-
-    _recent_sent_hashes[payload_hash] = now
-    return False
+def mark_sent(messages: List[str], recipients: List[str]) -> None:
+    """Records a successful dispatch for duplicate suppression."""
+    with _dedup_lock:
+        _recent_sent_hashes[_payload_hash(messages, recipients)] = time.time()
 
 
 def send_whatsapp_text_messages(
@@ -868,14 +876,18 @@ def send_whatsapp_text_messages(
                 follow_up_texts=valid_msgs,
             ):
                 print("[WhatsApp] [SUCCESS] All text alerts delivered via WhatsApp Bot.")
+                mark_sent(valid_msgs, recipients)
                 return True
         except Exception as e_bot:
             print(f"[WhatsApp] WhatsApp Bot error: {e_bot}. Falling back to WhatsApp Web...")
 
     # 2. Resilient fallback: Playwright WhatsApp Web text session
     print("[WhatsApp] Proceeding with Playwright WhatsApp Web text session...")
-    return send_via_whatsapp_web(
+    ok = send_via_whatsapp_web(
         [],
         recipients,
         follow_up_texts=valid_msgs,
     )
+    if ok:
+        mark_sent(valid_msgs, recipients)
+    return ok

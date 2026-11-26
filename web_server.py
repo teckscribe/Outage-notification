@@ -78,6 +78,47 @@ def check_manual_cooldown(report_type: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _result_status_text(res: Dict[str, Any]) -> str:
+    """Builds the 'Last Result' text shown in the schedules table."""
+    status = str(res.get("status", "OK"))
+    if status == "ERROR":
+        detail = res.get("message") or res.get("error") or "Unknown error"
+        return f"ERROR: {detail}"
+    return status
+
+
+async def _send_test_to_phone(cycle_fn, target: str, clean_msg: str) -> Dict[str, Any]:
+    """Shared implementation for test sends to a single phone / group."""
+    if _cycle_lock.locked():
+        return {"status": "BUSY", "message": "A cycle is already running in the background. Please try again shortly.", "sent_to": target}
+    try:
+        async with _cycle_lock:
+            res = await asyncio.to_thread(
+                cycle_fn,
+                region_id=DEFAULT_REGION_ID,
+                download_fresh=False,
+                send_whatsapp=False,
+            )
+            if res.get("status") == "ERROR":
+                return {"status": "ERROR", "message": res.get("message", ""), "sent_to": target}
+            msgs = res.get("alert_messages", [])
+            if not msgs:
+                return {"status": "CLEAN", "message": clean_msg, "sent_to": target}
+            success = await asyncio.to_thread(
+                send_whatsapp_text_messages,
+                msgs,
+                target_recipients=[target],
+            )
+            return {
+                "status": "OK" if success else "ERROR",
+                "message": "" if success else "WhatsApp delivery failed. Check WhatsApp session / logs.",
+                "sent_to": target,
+                "messages_sent": len(msgs) if success else 0,
+            }
+    except Exception as e:
+        print(f"[Test Send Error] {e}")
+        return {"status": "ERROR", "message": str(e), "sent_to": target}
+
 async def background_scheduler_loop():
     print("[Scheduler] 24/7 Outage Alert Background Scheduler started.")
     while True:
@@ -126,7 +167,7 @@ async def background_scheduler_loop():
                             else:
                                 res = {"status": "UNKNOWN_TYPE"}
 
-                            status_str = res.get("status", "SUCCESS")
+                            status_str = _result_status_text(res)
                             db_manager.update_schedule_last_run(sched_id, status=status_str)
                             print(f"[Scheduler] Slot #{sched_id} completed: {status_str}")
                         except Exception as cycle_err:
@@ -314,7 +355,7 @@ async def run_fiber_node_now(request: Request):
                 send_whatsapp=send_wa,
             )
             _last_manual_runs["fiber_node_alert"] = time.time()
-            status_str = res.get("status", "OK")
+            status_str = _result_status_text(res)
             for s in db_manager.get_schedule_times():
                 if s.get("report_type") == "fiber_node_alert":
                     db_manager.update_schedule_last_run(s["id"], status=status_str)
@@ -334,22 +375,11 @@ async def send_fiber_node_to_phone(payload: TestSendPayload):
     if not target:
         raise HTTPException(status_code=400, detail="Target phone number or group name required.")
 
-    async with _cycle_lock:
-        res = await asyncio.to_thread(
-            execute_fiber_node_alert_cycle,
-            region_id=DEFAULT_REGION_ID,
-            download_fresh=False,
-            send_whatsapp=False,
-        )
-        msgs = res.get("alert_messages", [])
-        if msgs:
-            success = await asyncio.to_thread(
-                send_whatsapp_text_messages,
-                msgs,
-                target_recipients=[target],
-            )
-            return {"status": "OK" if success else "ERROR", "sent_to": target, "messages_sent": len(msgs)}
-        return {"status": "CLEAN", "message": "No Fiber Nodes exceed thresholds. No alert required.", "sent_to": target}
+    return await _send_test_to_phone(
+        execute_fiber_node_alert_cycle,
+        target,
+        "No Fiber Nodes exceed thresholds. No alert required.",
+    )
 
 
 @app.post("/api/fiber-node/thresholds")
@@ -424,7 +454,7 @@ async def run_crm_outage_now(request: Request):
                 send_whatsapp=send_wa,
             )
             _last_manual_runs["crm_outage"] = time.time()
-            status_str = res.get("status", "OK")
+            status_str = _result_status_text(res)
             for s in db_manager.get_schedule_times():
                 if s.get("report_type") == "crm_outage":
                     db_manager.update_schedule_last_run(s["id"], status=status_str)
@@ -444,22 +474,11 @@ async def send_crm_outage_to_phone(payload: TestSendPayload):
     if not target:
         raise HTTPException(status_code=400, detail="Target phone number or group name required.")
 
-    async with _cycle_lock:
-        res = await asyncio.to_thread(
-            execute_crm_outages_cycle,
-            region_id=DEFAULT_REGION_ID,
-            download_fresh=False,
-            send_whatsapp=False,
-        )
-        msgs = res.get("alert_messages", [])
-        if msgs:
-            success = await asyncio.to_thread(
-                send_whatsapp_text_messages,
-                msgs,
-                target_recipients=[target],
-            )
-            return {"status": "OK" if success else "ERROR", "sent_to": target, "messages_sent": len(msgs)}
-        return {"status": "CLEAN", "message": "No pending outages in CRM. No alert required.", "sent_to": target}
+    return await _send_test_to_phone(
+        execute_crm_outages_cycle,
+        target,
+        "No pending outages in CRM. No alert required.",
+    )
 
 
 # --- 3. Dispatch Rules Endpoints ---

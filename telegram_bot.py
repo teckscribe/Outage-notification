@@ -62,8 +62,38 @@ from config import (
 )
 
 POLL_TIMEOUT = 30
+DISPATCH_TIMEOUT = 300  # CRM download + render + WhatsApp Web can take several minutes
+TELEGRAM_MAX_TEXT = 3900
 user_states: Dict[int, str] = {}
 authorized_users_cache: Set[int] = set(TELEGRAM_ALLOWED_USERS)
+_inflight_actions: Set[str] = set()
+_inflight_lock = threading.Lock()
+
+
+def _chunk_text(text: str, limit: int = TELEGRAM_MAX_TEXT) -> List[str]:
+    """Splits long text on line boundaries so each piece fits Telegram's 4096-char limit."""
+    if len(text) <= limit:
+        return [text]
+    chunks: List[str] = []
+    current = ""
+    for line in text.splitlines(keepends=True):
+        while len(line) > limit:
+            if current:
+                chunks.append(current)
+                current = ""
+            chunks.append(line[:limit])
+            line = line[limit:]
+        if len(current) + len(line) > limit:
+            chunks.append(current)
+            current = ""
+        current += line
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _result_detail(res: Dict[str, Any]) -> str:
+    return str(res.get("message") or res.get("error") or "").strip()
 
 
 def _service_unit_name() -> str:
@@ -206,8 +236,11 @@ class TelegramAPI:
             data = res.json()
             if data.get("ok"):
                 return data.get("result", [])
+            print(f"[Telegram API] get_updates not ok: {data.get('description')}")
         except Exception as e:
             print(f"[Telegram API] get_updates error: {e}")
+        # Back off on any failure (network down / 409 conflict) to avoid a tight retry loop
+        time.sleep(5)
         return []
 
 
@@ -573,11 +606,34 @@ class TelegramBotRunner:
                 )
                 return
 
-            self.handle_callback(cb_id, chat_id, message_id, data)
+            # Long-running actions run in a worker thread so the bot keeps responding
+            if data.startswith("exec:") and data != "exec:close":
+                with _inflight_lock:
+                    if data in _inflight_actions:
+                        self.api.answer_callback_query(cb_id, text="⏳ Already running, please wait...", show_alert=True)
+                        return
+                    _inflight_actions.add(data)
+
+                def _worker():
+                    try:
+                        self.handle_callback(cb_id, chat_id, message_id, data, user_id)
+                    except Exception as e:
+                        print(f"[Telegram Bot] Action '{data}' failed: {e}")
+                        self.api.send_message(chat_id, f"❌ Action failed: {html.escape(str(e))}")
+                    finally:
+                        with _inflight_lock:
+                            _inflight_actions.discard(data)
+
+                threading.Thread(target=_worker, daemon=True).start()
+                return
+
+            self.handle_callback(cb_id, chat_id, message_id, data, user_id)
             return
 
         if "message" in update:
             msg = update["message"]
+            if "from" not in msg:
+                return
             chat_id = msg["chat"]["id"]
             user_id = msg["from"]["id"]
             text = (msg.get("text") or "").strip()
@@ -669,8 +725,30 @@ class TelegramBotRunner:
         else:
             self.api.send_message(chat_id, msg, reply_markup=kb)
 
-    def handle_callback(self, cb_id: str, chat_id: int, message_id: int, data: str):
+    def _post_web(self, path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """POSTs to the local web engine and always returns a dict (never raises on bad JSON)."""
+        try:
+            r = requests.post(
+                f"{TELEGRAM_WEB_URL}{path}",
+                json=payload,
+                headers=_web_api_headers(),
+                timeout=DISPATCH_TIMEOUT,
+            )
+        except requests.exceptions.ConnectionError:
+            return {"status": "ERROR", "message": f"Web engine is not reachable at {TELEGRAM_WEB_URL}. Is the main service running?"}
+        except requests.exceptions.Timeout:
+            return {"status": "TIMEOUT", "message": f"No response within {DISPATCH_TIMEOUT}s. The job may still be running — check the web dashboard."}
+        try:
+            data = r.json()
+            if isinstance(data, dict):
+                return data
+        except ValueError:
+            pass
+        return {"status": "ERROR", "message": f"HTTP {r.status_code}: {r.text[:300]}"}
+
+    def handle_callback(self, cb_id: str, chat_id: int, message_id: int, data: str, user_id: Optional[int] = None):
         global user_states
+        state_key = user_id if user_id is not None else chat_id
 
         # 1. Navigation
         if data == "menu:main":
@@ -778,8 +856,7 @@ class TelegramBotRunner:
         if data.startswith("prompt:custom:"):
             self.api.answer_callback_query(cb_id)
             report_key = data.split(":")[2]
-            user_id = chat_id
-            user_states[user_id] = "WAIT_FN_TEST_PHONE" if report_key == "fn" else "WAIT_OUTAGE_TEST_PHONE"
+            user_states[state_key] = "WAIT_FN_TEST_PHONE" if report_key == "fn" else "WAIT_OUTAGE_TEST_PHONE"
             prompt = "✏️ <b>Enter Custom WhatsApp Phone Number</b>\n\nPlease reply with the phone number (with country code, e.g. <code>+919633889430</code>):"
             self.api.send_message(chat_id, prompt)
             return
@@ -823,7 +900,7 @@ class TelegramBotRunner:
 
         if data == "prompt:add_test_num":
             self.api.answer_callback_query(cb_id)
-            user_states[chat_id] = "WAIT_ADD_TEST_PHONE"
+            user_states[state_key] = "WAIT_ADD_TEST_PHONE"
             self.api.send_message(chat_id, "✏️ Enter the phone number to add (e.g. <code>+919633889430</code>):")
             return
 
@@ -861,20 +938,14 @@ class TelegramBotRunner:
             self.api.answer_callback_query(cb_id, text="Running Fiber Node check...")
             self.api.edit_message_text(chat_id, message_id, "⏳ <i>Executing Fiber Node Complaint Check & dispatching... please wait (~20-40s)...</i>")
             try:
-                r = requests.post(
-                    f"{TELEGRAM_WEB_URL}/api/fiber-node/run-now",
-                    json={"send_whatsapp": True, "download_fresh": True},
-                    headers=_web_api_headers(),
-                    timeout=90,
-                )
-                res = r.json()
+                res = self._post_web("/api/fiber-node/run-now", {"send_whatsapp": True, "download_fresh": True})
                 status = res.get("status", "UNKNOWN")
                 if status in ("OK", "CLEAN"):
-                    self.api.send_message(chat_id, f"✅ <b>Fiber Node Complaint Check Completed!</b>\n\nStatus: <code>{status}</code>\nBreached Nodes: <b>{res.get('total_breaches', 0)}</b>\nDispatch: <i>{res.get('dispatch_status', 'OK')}</i>")
+                    self.api.send_message(chat_id, f"✅ <b>Fiber Node Complaint Check Completed!</b>\n\nStatus: <code>{status}</code>\nBreached Nodes: <b>{res.get('total_breaches', 0)}</b>\nDispatch: <i>{html.escape(str(res.get('dispatch_status', 'OK')))}</i>")
                 else:
-                    self.api.send_message(chat_id, f"⚠️ <b>Fiber Node Alert Status:</b> <code>{status}</code>\n{res.get('message', '')}")
+                    self.api.send_message(chat_id, f"⚠️ <b>Fiber Node Alert Status:</b> <code>{status}</code>\n{html.escape(_result_detail(res))}")
             except Exception as e:
-                self.api.send_message(chat_id, f"❌ Execution failed: {e}")
+                self.api.send_message(chat_id, f"❌ Execution failed: {html.escape(str(e))}")
             self.send_render_send_menu(chat_id)
             return
 
@@ -882,56 +953,36 @@ class TelegramBotRunner:
             self.api.answer_callback_query(cb_id, text="Running CRM Outages report...")
             self.api.edit_message_text(chat_id, message_id, "⏳ <i>Executing CRM pending Outages Report & dispatching... please wait (~20-40s)...</i>")
             try:
-                r = requests.post(
-                    f"{TELEGRAM_WEB_URL}/api/crm-outage/run-now",
-                    json={"send_whatsapp": True, "download_fresh": True},
-                    headers=_web_api_headers(),
-                    timeout=90,
-                )
-                res = r.json()
+                res = self._post_web("/api/crm-outage/run-now", {"send_whatsapp": True, "download_fresh": True})
                 status = res.get("status", "UNKNOWN")
                 if status in ("OK", "CLEAN"):
-                    self.api.send_message(chat_id, f"✅ <b>CRM pending Outages Report Completed!</b>\n\nStatus: <code>{status}</code>\nActive Outages: <b>{res.get('total_outages', 0)}</b>\nDispatch: <i>{res.get('dispatch_status', 'OK')}</i>")
+                    self.api.send_message(chat_id, f"✅ <b>CRM pending Outages Report Completed!</b>\n\nStatus: <code>{status}</code>\nActive Outages: <b>{res.get('total_outages', 0)}</b>\nDispatch: <i>{html.escape(str(res.get('dispatch_status', 'OK')))}</i>")
                 else:
-                    self.api.send_message(chat_id, f"⚠️ <b>CRM Outages Status:</b> <code>{status}</code>\n{res.get('message', '')}")
+                    self.api.send_message(chat_id, f"⚠️ <b>CRM Outages Status:</b> <code>{status}</code>\n{html.escape(_result_detail(res))}")
             except Exception as e:
-                self.api.send_message(chat_id, f"❌ Execution failed: {e}")
+                self.api.send_message(chat_id, f"❌ Execution failed: {html.escape(str(e))}")
             self.send_render_send_menu(chat_id)
             return
 
-        if data.startswith("exec:test_fn:"):
-            target_phone = data.split(":")[2]
+        if data.startswith("exec:test_fn:") or data.startswith("exec:test_outage:"):
+            is_fn = data.startswith("exec:test_fn:")
+            target_phone = data.split(":", 2)[2]
+            label = "Fiber Node test alert" if is_fn else "CRM Outages test report"
+            path = "/api/fiber-node/send-to-phone" if is_fn else "/api/crm-outage/send-to-phone"
+            icon = "📱" if is_fn else "📲"
             self.api.answer_callback_query(cb_id, text=f"Sending to {target_phone}...")
-            self.api.edit_message_text(chat_id, message_id, f"⏳ <i>Sending Fiber Node test alert to {target_phone}...</i>")
+            self.api.edit_message_text(chat_id, message_id, f"⏳ <i>Sending {label} to {html.escape(target_phone)}... please wait...</i>")
             try:
-                r = requests.post(
-                    f"{TELEGRAM_WEB_URL}/api/fiber-node/send-to-phone",
-                    json={"target": target_phone},
-                    headers=_web_api_headers(),
-                    timeout=60,
-                )
-                res = r.json()
-                self.api.send_message(chat_id, f"📱 <b>Fiber Node Test Sent:</b> {res.get('status')} to <code>{target_phone}</code>")
+                res = self._post_web(path, {"target": target_phone})
+                status = res.get("status", "UNKNOWN")
+                if status == "OK":
+                    self.api.send_message(chat_id, f"{icon} ✅ <b>{label} delivered</b> to <code>{html.escape(target_phone)}</code> ({res.get('messages_sent', 0)} message(s)).")
+                elif status == "CLEAN":
+                    self.api.send_message(chat_id, f"{icon} ℹ️ <b>Nothing to send</b> — {html.escape(_result_detail(res))}")
+                else:
+                    self.api.send_message(chat_id, f"{icon} ⚠️ <b>{label}:</b> <code>{status}</code>\n{html.escape(_result_detail(res))}")
             except Exception as e:
-                self.api.send_message(chat_id, f"❌ Test send failed: {e}")
-            self.send_render_send_menu(chat_id)
-            return
-
-        if data.startswith("exec:test_outage:"):
-            target_phone = data.split(":")[2]
-            self.api.answer_callback_query(cb_id, text=f"Sending to {target_phone}...")
-            self.api.edit_message_text(chat_id, message_id, f"⏳ <i>Sending CRM Outages test report to {target_phone}...</i>")
-            try:
-                r = requests.post(
-                    f"{TELEGRAM_WEB_URL}/api/crm-outage/send-to-phone",
-                    json={"target": target_phone},
-                    headers=_web_api_headers(),
-                    timeout=60,
-                )
-                res = r.json()
-                self.api.send_message(chat_id, f"📲 <b>CRM Outages Test Sent:</b> {res.get('status')} to <code>{target_phone}</code>")
-            except Exception as e:
-                self.api.send_message(chat_id, f"❌ Test send failed: {e}")
+                self.api.send_message(chat_id, f"❌ Test send failed: {html.escape(str(e))}")
             self.send_render_send_menu(chat_id)
             return
 
@@ -940,22 +991,21 @@ class TelegramBotRunner:
             self.api.edit_message_text(chat_id, message_id, "⏳ <i>Retrieving latest live customer messages...</i>")
             try:
                 # 1. Fiber Node messages
-                r_fn = requests.get(f"{TELEGRAM_WEB_URL}/api/fiber-node/status", timeout=10)
+                r_fn = requests.get(f"{TELEGRAM_WEB_URL}/api/fiber-node/status", headers=_web_api_headers(), timeout=15)
                 fn_msgs = r_fn.json().get("messages", []) if r_fn.status_code == 200 else []
 
                 # 2. Outage messages
-                r_out = requests.get(f"{TELEGRAM_WEB_URL}/api/crm-outage/status", timeout=10)
+                r_out = requests.get(f"{TELEGRAM_WEB_URL}/api/crm-outage/status", headers=_web_api_headers(), timeout=15)
                 out_msgs = r_out.json().get("messages", []) if r_out.status_code == 200 else []
 
                 if not fn_msgs and not out_msgs:
                     self.api.send_message(chat_id, "✅ <b>All Systems Normal</b>\n\nNo pending breached fiber nodes or active CRM outages.")
                 else:
-                    for m in fn_msgs:
-                        self.api.send_message(chat_id, f"<pre>{html.escape(m)}</pre>")
-                    for m in out_msgs:
-                        self.api.send_message(chat_id, f"<pre>{html.escape(m)}</pre>")
+                    for m in list(fn_msgs) + list(out_msgs):
+                        for part in _chunk_text(str(m)):
+                            self.api.send_message(chat_id, f"<pre>{html.escape(part)}</pre>")
             except Exception as e:
-                self.api.send_message(chat_id, f"❌ Failed to retrieve messages: {e}")
+                self.api.send_message(chat_id, f"❌ Failed to retrieve messages: {html.escape(str(e))}")
             self.send_render_send_menu(chat_id)
             return
 

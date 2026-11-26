@@ -817,7 +817,7 @@
         body: JSON.stringify({ target: target })
       });
       const data = await res.json();
-      box.innerText = `Test Sent: ${data.status} to ${target}`;
+      box.innerText = `Test Sent: ${data.status} to ${target}${data.message ? ' — ' + data.message : ''}`;
     }
 
     // CRM Outages Execution
@@ -860,7 +860,7 @@
         body: JSON.stringify({ target: target })
       });
       const data = await res.json();
-      box.innerText = `Test Sent: ${data.status} to ${target}`;
+      box.innerText = `Test Sent: ${data.status} to ${target}${data.message ? ' — ' + data.message : ''}`;
     }
 
     // Routing & Schedules
