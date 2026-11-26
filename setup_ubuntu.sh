@@ -158,6 +158,19 @@ if command -v systemctl >/dev/null 2>&1; then
     sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target >/dev/null 2>&1 || true
 fi
 
+# Configure restricted sudoers rule so Telegram control daemon (running as $ACTUAL_USER)
+# can start, stop, restart, and query status of the services without password prompt.
+SYSTEMCTL_BIN="$(command -v systemctl || echo "/bin/systemctl")"
+SUDOERS_FILE="/etc/sudoers.d/asianet-outage-alert-control"
+echo "Configuring passwordless service control permission for Telegram Bot ($SUDOERS_FILE)..."
+sudo tee "$SUDOERS_FILE" >/dev/null <<EOF
+$ACTUAL_USER ALL=(root) NOPASSWD: $SYSTEMCTL_BIN start ${SERVICE_NAME}.service, $SYSTEMCTL_BIN stop ${SERVICE_NAME}.service, $SYSTEMCTL_BIN restart ${SERVICE_NAME}.service, $SYSTEMCTL_BIN is-active ${SERVICE_NAME}.service, $SYSTEMCTL_BIN status ${SERVICE_NAME}.service, $SYSTEMCTL_BIN start ${SERVICE_NAME}, $SYSTEMCTL_BIN stop ${SERVICE_NAME}, $SYSTEMCTL_BIN restart ${SERVICE_NAME}, $SYSTEMCTL_BIN is-active ${SERVICE_NAME}, $SYSTEMCTL_BIN status ${SERVICE_NAME}, $SYSTEMCTL_BIN start asianet-outage-telegram.service, $SYSTEMCTL_BIN stop asianet-outage-telegram.service, $SYSTEMCTL_BIN restart asianet-outage-telegram.service, $SYSTEMCTL_BIN is-active asianet-outage-telegram.service, $SYSTEMCTL_BIN status asianet-outage-telegram.service, $SYSTEMCTL_BIN start asianet-outage-telegram, $SYSTEMCTL_BIN stop asianet-outage-telegram, $SYSTEMCTL_BIN restart asianet-outage-telegram, $SYSTEMCTL_BIN is-active asianet-outage-telegram, $SYSTEMCTL_BIN status asianet-outage-telegram
+EOF
+sudo chmod 440 "$SUDOERS_FILE"
+if command -v visudo >/dev/null 2>&1; then
+    sudo visudo -cf "$SUDOERS_FILE" || { echo "WARNING: visudo check failed for $SUDOERS_FILE"; sudo rm -f "$SUDOERS_FILE"; }
+fi
+
 # 6. Enable and Start Systemd Services
 echo ""
 echo "[6/6] Reloading systemd, enabling services on boot, and starting operations..."
