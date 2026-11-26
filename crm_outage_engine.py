@@ -144,6 +144,37 @@ def analyze_crm_outages(
     }
 
 
+def format_outage_time(raw_time: Any) -> str:
+    """
+    Formats raw login time to 'DD-MM-YYYY  HH:MM'.
+    e.g. '2026-11-26 09:17:00.0' -> '26-11-2026  09:17'
+    """
+    if not raw_time or pd.isna(raw_time):
+        return "-"
+    time_str = str(raw_time).strip()
+    for fmt in (
+        "%Y-%m-%d %H:%M:%S.%f",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%d-%m-%Y %H:%M:%S",
+        "%d/%m/%Y %H:%M:%S",
+        "%d/%m/%Y %H:%M",
+        "%d-%m-%Y %H:%M",
+    ):
+        try:
+            dt = datetime.strptime(time_str, fmt)
+            return dt.strftime("%d-%m-%Y  %H:%M")
+        except ValueError:
+            pass
+    try:
+        ts = pd.to_datetime(time_str)
+        if not pd.isna(ts):
+            return ts.strftime("%d-%m-%Y  %H:%M")
+    except Exception:
+        pass
+    return time_str
+
+
 def build_crm_outage_service_message(
     service_name: str,
     outages: List[Dict[str, Any]],
@@ -153,20 +184,44 @@ def build_crm_outage_service_message(
     Format:
     *🛑 {service_name} Outage Pending*
 
-    *{Center}* - Outage ID *{Outage ID}* - Login Time *{Login Time}*
+    📍 *IRINJALAKUDA*
+
+       • Outage ID *104761* 
+        Log in Time *26-11-2026  09:17*
+
+       • Outage ID *104767* 
+        Log in Time *26-11-2026  10:31*
 
     Returns None if there are no pending outages (no alert required).
     """
     if not outages:
         return None
 
+    by_center = defaultdict(list)
+    for o in outages:
+        center_name = o.get("center", "-").strip()
+        by_center[center_name].append(o)
+
+    # Sort each center's outages by login_time ascending (oldest pending first)
+    for c in by_center:
+        by_center[c].sort(key=lambda x: str(x.get("login_time", "")))
+
     lines = [f"*🛑 {service_name} Outage Pending*", ""]
 
-    for o in outages:
-        center = o.get("center", "-")
-        oid = o.get("outage_id", "-")
-        ltime = o.get("login_time", "-")
-        lines.append(f"*{center}* - Outage ID *{oid}* - Login Time *{ltime}*")
+    center_items = list(by_center.items())
+    for c_idx, (center, center_outages) in enumerate(center_items):
+        lines.append(f"📍 *{center.upper()}*")
+        lines.append("")
+        for o_idx, o in enumerate(center_outages):
+            oid = str(o.get("outage_id", "-")).strip()
+            raw_time = o.get("login_time", "-")
+            formatted_time = format_outage_time(raw_time)
+            lines.append(f"   • Outage ID *{oid}* ")
+            lines.append(f"    Log in Time *{formatted_time}*")
+            if o_idx < len(center_outages) - 1:
+                lines.append("")
+        if c_idx < len(center_items) - 1:
+            lines.append("")
 
     return "\n".join(lines)
 
