@@ -16,8 +16,10 @@ Operational Logic:
 
 import html
 import os
+import re
 import sys
 import time
+from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -37,28 +39,46 @@ from crm_downloader import download_pending_tickets, get_latest_local_tickets
 from whatsapp_sender import flash_report_image
 
 
+def clean_center_name(raw_val: Any) -> str:
+    """Cleans center/AMO names by stripping codes like (HA02) or (JA01) and uppercasing."""
+    s = str(raw_val or "").strip()
+    s = re.sub(r"\s*\([^)]*\)", "", s).strip()
+    return s.upper() if s else "UNKNOWN"
+
+
 def analyze_fiber_node_complaints(
     df_adl: pd.DataFrame,
     df_adtv: pd.DataFrame,
     adl_threshold: int = 3,
     adtv_threshold: int = 5,
 ) -> Dict[str, Any]:
-    """Analyzes ADL and ADTv tickets, grouping by FIBRENODE and filtering breaches."""
+    """
+    Analyzes ADL and ADTv tickets, grouping by FIBRENODE and filtering breaches.
+    Also groups breached nodes under their respective Center/AMO for Excel-style merged reporting.
+    """
     # Normalize column names to uppercase
     df_adl.columns = [str(c).strip().upper() for c in df_adl.columns]
     df_adtv.columns = [str(c).strip().upper() for c in df_adtv.columns]
 
-    adl_breaches = []
-    adtv_breaches = []
+    adl_breaches: List[Dict[str, Any]] = []
+    adtv_breaches: List[Dict[str, Any]] = []
 
     # 1. Analyze ADL Broadband
     if "FIBRENODE" in df_adl.columns and len(df_adl) > 0:
-        # Exclude empty/blank node names
         valid_adl = df_adl[df_adl["FIBRENODE"].notna() & (df_adl["FIBRENODE"].astype(str).str.strip() != "")]
         for node, grp in valid_adl.groupby("FIBRENODE"):
             count = len(grp)
             if count >= adl_threshold:
-                center = str(grp["CENTER"].iloc[0] if "CENTER" in grp.columns else grp.get("AREA", ["-"]).iloc[0]).strip()
+                raw_center = (
+                    grp["CENTER"].dropna().iloc[0]
+                    if ("CENTER" in grp and not grp["CENTER"].dropna().empty)
+                    else (
+                        grp["AREA"].dropna().iloc[0]
+                        if ("AREA" in grp and not grp["AREA"].dropna().empty)
+                        else "-"
+                    )
+                )
+                clean_c = clean_center_name(raw_center)
                 tl = str(grp["TEAMLEADERNAME"].iloc[0] if "TEAMLEADERNAME" in grp.columns else "-").strip()
                 tickets = grp["TICKETNO"].astype(str).tolist() if "TICKETNO" in grp.columns else []
                 oldest_days = float(pd.to_numeric(grp.get("DAYSELAPSED", [0]), errors="coerce").fillna(0).max())
@@ -66,8 +86,9 @@ def analyze_fiber_node_complaints(
 
                 adl_breaches.append({
                     "service": "ADL Broadband",
-                    "node": str(node).strip(),
-                    "center": center,
+                    "node": str(node).strip().upper(),
+                    "center": clean_c,
+                    "raw_center": str(raw_center).strip(),
                     "team_leader": tl,
                     "count": count,
                     "tickets": tickets,
@@ -75,25 +96,36 @@ def analyze_fiber_node_complaints(
                     "oldest_hours": oldest_hours,
                 })
 
-    # Sort descending by count
-    adl_breaches.sort(key=lambda x: x["count"], reverse=True)
-
-    # 2. Analyze ADTv Digital TV
+    # 2. Analyze ADTv (ACS) Digital TV
     if "FIBRENODE" in df_adtv.columns and len(df_adtv) > 0:
         valid_adtv = df_adtv[df_adtv["FIBRENODE"].notna() & (df_adtv["FIBRENODE"].astype(str).str.strip() != "")]
         for node, grp in valid_adtv.groupby("FIBRENODE"):
             count = len(grp)
             if count >= adtv_threshold:
-                center = str(grp["SERVICEAMO"].iloc[0] if "SERVICEAMO" in grp.columns else "-").strip()
+                raw_center = (
+                    grp["SERVICEAMO"].dropna().iloc[0]
+                    if ("SERVICEAMO" in grp and not grp["SERVICEAMO"].dropna().empty)
+                    else (
+                        grp["CENTER"].dropna().iloc[0]
+                        if ("CENTER" in grp and not grp["CENTER"].dropna().empty)
+                        else (
+                            grp["AREA"].dropna().iloc[0]
+                            if ("AREA" in grp and not grp["AREA"].dropna().empty)
+                            else "-"
+                        )
+                    )
+                )
+                clean_c = clean_center_name(raw_center)
                 tl = str(grp["TEAMLEADERNAME"].iloc[0] if "TEAMLEADERNAME" in grp.columns else "-").strip()
                 tickets = grp["TICKETNO"].astype(str).tolist() if "TICKETNO" in grp.columns else []
                 oldest_days = float(pd.to_numeric(grp.get("DAYSELAPSED", [0]), errors="coerce").fillna(0).max())
                 oldest_hours = float(pd.to_numeric(grp.get("HOURSELAPSED", [0]), errors="coerce").fillna(0).max())
 
                 adtv_breaches.append({
-                    "service": "ADTv Digital TV",
-                    "node": str(node).strip(),
-                    "center": center,
+                    "service": "ACS Digital TV",
+                    "node": str(node).strip().upper(),
+                    "center": clean_c,
+                    "raw_center": str(raw_center).strip(),
                     "team_leader": tl,
                     "count": count,
                     "tickets": tickets,
@@ -101,11 +133,32 @@ def analyze_fiber_node_complaints(
                     "oldest_hours": oldest_hours,
                 })
 
+    # Group breached nodes by Center
+    def group_by_center(breaches: List[Dict[str, Any]]) -> List[Tuple[str, List[Dict[str, Any]]]]:
+        by_c = defaultdict(list)
+        for b in breaches:
+            by_c[b["center"]].append(b)
+        # Inside each center, sort descending by count, then by node name
+        for c in by_c:
+            by_c[c].sort(key=lambda x: (-x["count"], x["node"]))
+        # Sort centers descending by highest node count, then total complaints
+        return sorted(
+            by_c.items(),
+            key=lambda item: (max(x["count"] for x in item[1]), sum(x["count"] for x in item[1])),
+            reverse=True,
+        )
+
+    adl_grouped = group_by_center(adl_breaches)
+    adtv_grouped = group_by_center(adtv_breaches)
+
+    adl_breaches.sort(key=lambda x: x["count"], reverse=True)
     adtv_breaches.sort(key=lambda x: x["count"], reverse=True)
 
     return {
         "adl_breaches": adl_breaches,
         "adtv_breaches": adtv_breaches,
+        "adl_grouped_centers": adl_grouped,
+        "adtv_grouped_centers": adtv_grouped,
         "total_adl_nodes": len(adl_breaches),
         "total_adtv_nodes": len(adtv_breaches),
         "total_breached_nodes": len(adl_breaches) + len(adtv_breaches),
@@ -120,54 +173,110 @@ def format_fiber_node_whatsapp_message(
     adl_thresh: int = 3,
     adtv_thresh: int = 5,
 ) -> str:
-    """Builds an actionable WhatsApp text alert with emojis."""
+    """Builds an actionable WhatsApp text alert grouped by Center."""
     now_str = datetime.now().strftime("%d-%b-%Y %I:%M %p")
     total_breaches = analysis["total_breached_nodes"]
 
     lines = [
         "🚨 *ASIANET FIBER NODE OUTAGE ALERT* 🚨",
         f"📍 *Region:* {region_name} | ⏰ *Time:* {now_str}",
-        f"⚙️ *Alert Thresholds:* ADL >= {adl_thresh} | ADTv >= {adtv_thresh} tickets",
+        f"⚙️ *Alert Thresholds:* ADL >= {adl_thresh} | ACS >= {adtv_thresh} tickets",
         "────────────────────────────",
     ]
 
     if total_breaches == 0:
         lines.append("✅ *STATUS: ALL FIBER NODES NORMAL*")
-        lines.append(f"No Fiber Nodes exceed thresholds (ADL >= {adl_thresh}, ADTv >= {adtv_thresh}).")
-        lines.append(f"Total Pending Tickets Monitored: ADL: {analysis['total_adl_tickets']} | ADTv: {analysis['total_adtv_tickets']}")
+        lines.append(f"No Fiber Nodes exceed thresholds (ADL >= {adl_thresh}, ACS >= {adtv_thresh}).")
+        lines.append(f"Total Pending Tickets Monitored: ADL: {analysis['total_adl_tickets']} | ACS: {analysis['total_adtv_tickets']}")
         return "\n".join(lines)
 
     lines.append(f"⚠️ *OUTAGE ALERT:* {total_breaches} Fiber Node(s) exceeding complaint threshold!\n")
 
     # ADL
-    if analysis["adl_breaches"]:
-        lines.append(f"🔴 *ADL BROADBAND ({len(analysis['adl_breaches'])} Nodes >= {adl_thresh} Complaints):*")
-        for idx, b in enumerate(analysis["adl_breaches"], 1):
-            tkts = ", ".join(b["tickets"][:6])
-            if len(b["tickets"]) > 6:
-                tkts += f" (+{len(b['tickets']) - 6} more)"
-            age_str = f"{int(b['oldest_hours'])} hrs" if b['oldest_hours'] < 48 else f"{b['oldest_days']:.1f} days"
-            lines.append(f"{idx}. *Node:* `{b['node']}`")
-            lines.append(f"   Center: {b['center']} | TL: {b['team_leader']}")
-            lines.append(f"   Pending: *{b['count']} tickets* (Oldest: {age_str})")
-            lines.append(f"   Tickets: {tkts}\n")
+    adl_grouped = analysis.get("adl_grouped_centers", [])
+    if adl_grouped:
+        total_adl = analysis["total_adl_nodes"]
+        lines.append(f"🔴 *ADL BROADBAND ({total_adl} Nodes >= {adl_thresh} Nos):*")
+        for center, nodes in adl_grouped:
+            lines.append(f"📍 *{center}*")
+            for n in nodes:
+                lines.append(f"   • `{n['node']}` : *{n['count']} tickets*")
+        lines.append("")
 
-    # ADTv
-    if analysis["adtv_breaches"]:
-        lines.append(f"🔵 *ADTV DIGITAL TV ({len(analysis['adtv_breaches'])} Nodes >= {adtv_thresh} Complaints):*")
-        for idx, b in enumerate(analysis["adtv_breaches"], 1):
-            tkts = ", ".join(b["tickets"][:6])
-            if len(b["tickets"]) > 6:
-                tkts += f" (+{len(b['tickets']) - 6} more)"
-            age_str = f"{int(b['oldest_hours'])} hrs" if b['oldest_hours'] < 48 else f"{b['oldest_days']:.1f} days"
-            lines.append(f"{idx}. *Node:* `{b['node']}`")
-            lines.append(f"   AMO: {b['center']} | TL: {b['team_leader']}")
-            lines.append(f"   Pending: *{b['count']} tickets* (Oldest: {age_str})")
-            lines.append(f"   Tickets: {tkts}\n")
+    # ACS (ADTv)
+    adtv_grouped = analysis.get("adtv_grouped_centers", [])
+    if adtv_grouped:
+        total_adtv = analysis["total_adtv_nodes"]
+        lines.append(f"🔵 *ACS DIGITAL TV ({total_adtv} Nodes >= {adtv_thresh} Nos):*")
+        for center, nodes in adtv_grouped:
+            lines.append(f"📍 *{center}*")
+            for n in nodes:
+                lines.append(f"   • `{n['node']}` : *{n['count']} tickets*")
+        lines.append("")
 
     lines.append("────────────────────────────")
-    lines.append("🤖 _Automated 45-min Outage Notification System_")
+    lines.append("🤖 _Automated Outage Notification System_")
     return "\n".join(lines)
+
+
+def build_node_table_html(
+    title: str,
+    grouped_centers: List[Tuple[str, List[Dict[str, Any]]]],
+    threshold: int,
+) -> str:
+    """
+    Builds pixel-perfect HTML table matching user's Excel specifications:
+    - Title banner: #FFC000 (Gold/Amber)
+    - Column headers: #D9E1F2 (Light Blue)
+    - Borders: 1px solid #000000 (Black)
+    - Center cell merged with rowspan across multiple fiber nodes
+    """
+    if not grouped_centers:
+        return f"""
+        <table class="report-table">
+            <thead>
+                <tr><th colspan="3" class="title-cell">{html.escape(title)}</th></tr>
+                <tr>
+                    <th class="col-center">Center</th>
+                    <th class="col-node">Fiber Node</th>
+                    <th class="col-count">Ticket Count</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td colspan="3" class="empty-cell">
+                        All Nodes Normal (No pending tickets &ge; {threshold} Nos)
+                    </td>
+                </tr>
+            </tbody>
+        </table>"""
+
+    tbody = ""
+    for center, nodes in grouped_centers:
+        rspan = len(nodes)
+        for idx, item in enumerate(nodes):
+            tbody += "<tr>"
+            if idx == 0:
+                rowspan_attr = f' rowspan="{rspan}"' if rspan > 1 else ""
+                tbody += f'<td{rowspan_attr} class="data-center"><strong>{html.escape(center)}</strong></td>'
+            tbody += f'<td class="data-node">{html.escape(item["node"])}</td>'
+            tbody += f'<td class="data-count">{item["count"]}</td>'
+            tbody += "</tr>\n"
+
+    return f"""
+    <table class="report-table">
+        <thead>
+            <tr><th colspan="3" class="title-cell">{html.escape(title)}</th></tr>
+            <tr>
+                <th class="col-center">Center</th>
+                <th class="col-node">Fiber Node</th>
+                <th class="col-count">Ticket Count</th>
+            </tr>
+        </thead>
+        <tbody>
+            {tbody}
+        </tbody>
+    </table>"""
 
 
 def render_fiber_node_alert_image(
@@ -177,280 +286,147 @@ def render_fiber_node_alert_image(
     adtv_thresh: int = 5,
     dest_path: Optional[Path] = None,
 ) -> Path:
-    """Renders pixel-perfect High-DPI Retina JPEG card using Playwright."""
+    """
+    Renders pixel-perfect High-DPI JPEG report matching Excel specifications:
+    - Exact color codes (#FFC000 title, #D9E1F2 column headers, #000000 borders)
+    - Merged Center cells for both ADL Broadband and ACS Digital TV
+    """
     dest = dest_path or FIBER_NODE_ALERT_IMAGE_PATH
     dest.parent.mkdir(parents=True, exist_ok=True)
     now_str = datetime.now().strftime("%d-%b-%Y %I:%M %p")
 
-    adl_breaches = analysis["adl_breaches"]
-    adtv_breaches = analysis["adtv_breaches"]
-    total_breaches = analysis["total_breached_nodes"]
+    adl_grouped = analysis.get("adl_grouped_centers", [])
+    adtv_grouped = analysis.get("adtv_grouped_centers", [])
 
-    # Build Table Rows HTML
-    rows_html = ""
-    row_num = 1
-
-    for b in adl_breaches:
-        age_str = f"{int(b['oldest_hours'])}h" if b['oldest_hours'] < 48 else f"{b['oldest_days']:.1f}d"
-        rows_html += f"""
-        <tr class="row-adl">
-            <td class="col-num">{row_num}</td>
-            <td class="col-service service-adl">ADL Broadband</td>
-            <td class="col-node"><strong>{html.escape(b['node'])}</strong></td>
-            <td class="col-center">{html.escape(b['center'])}</td>
-            <td class="col-tl">{html.escape(b['team_leader'])}</td>
-            <td class="col-count count-bad">{b['count']}</td>
-            <td class="col-age">{age_str}</td>
-            <td class="col-status"><span class="badge badge-adl">BREACH &ge; {adl_thresh}</span></td>
-        </tr>
-        """
-        row_num += 1
-
-    for b in adtv_breaches:
-        age_str = f"{int(b['oldest_hours'])}h" if b['oldest_hours'] < 48 else f"{b['oldest_days']:.1f}d"
-        rows_html += f"""
-        <tr class="row-adtv">
-            <td class="col-num">{row_num}</td>
-            <td class="col-service service-adtv">ADTv Digital TV</td>
-            <td class="col-node"><strong>{html.escape(b['node'])}</strong></td>
-            <td class="col-center">{html.escape(b['center'])}</td>
-            <td class="col-tl">{html.escape(b['team_leader'])}</td>
-            <td class="col-count count-bad">{b['count']}</td>
-            <td class="col-age">{age_str}</td>
-            <td class="col-status"><span class="badge badge-adtv">BREACH &ge; {adtv_thresh}</span></td>
-        </tr>
-        """
-        row_num += 1
-
-    if total_breaches == 0:
-        rows_html = f"""
-        <tr>
-            <td colspan="8" class="col-empty">
-                <div class="empty-banner">
-                    <span class="empty-icon">&#10004;</span>
-                    <strong>ALL FIBER NODES NORMAL</strong>
-                    <p>No Fiber Nodes currently exceed pending ticket thresholds (ADL &ge; {adl_thresh}, ADTv &ge; {adtv_thresh}).</p>
-                </div>
-            </td>
-        </tr>
-        """
+    adl_table_html = build_node_table_html(
+        f"ADL Nodes - Pending Tickets >= {adl_thresh} Nos",
+        adl_grouped,
+        adl_thresh,
+    )
+    adtv_table_html = build_node_table_html(
+        f"ACS Nodes - Pending Tickets >= {adtv_thresh} Nos",
+        adtv_grouped,
+        adtv_thresh,
+    )
 
     html_content = f"""<!DOCTYPE html>
 <html>
 <head>
     <meta charset="utf-8">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
     <style>
-        * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+        * {{ box-sizing: border-box; margin: 0; padding: 0; }}
         body {{
-            font-family: 'Inter', -apple-system, sans-serif;
-            background: #0f172a;
-            color: #1e293b;
-            padding: 30px;
-            display: inline-block;
-            min-width: 1400px;
-        }}
-        .card {{
+            font-family: 'Calibri', 'Segoe UI', Arial, Helvetica, sans-serif;
             background: #ffffff;
-            border-radius: 12px;
-            overflow: hidden;
-            box-shadow: 0 10px 25px rgba(0,0,0,0.3);
-            border: 2px solid #cbd5e1;
-        }}
-        /* Header Banner */
-        .header {{
-            background: linear-gradient(135deg, #b91c1c 0%, #7f1d1d 100%);
-            color: #ffffff;
-            padding: 24px 30px;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-        }}
-        .header-title h1 {{
-            font-size: 26px;
-            font-weight: 900;
-            letter-spacing: 0.5px;
-            text-transform: uppercase;
-            display: flex;
-            align-items: center;
-            gap: 12px;
-        }}
-        .header-title p {{
-            font-size: 14px;
-            font-weight: 500;
-            color: #fecaca;
-            margin-top: 4px;
-        }}
-        .header-meta {{
-            text-align: right;
-            display: flex;
-            gap: 16px;
-        }}
-        .meta-pill {{
-            background: rgba(255,255,255,0.18);
-            border: 1px solid rgba(255,255,255,0.3);
-            padding: 8px 16px;
-            border-radius: 8px;
-            font-size: 13px;
-            font-weight: 700;
-        }}
-        .meta-pill strong {{
-            display: block;
-            font-size: 16px;
-            color: #fef08a;
-        }}
-
-        /* Table Styling */
-        table {{
-            width: 100%;
-            border-collapse: collapse;
-            font-size: 14px;
-        }}
-        thead {{
-            background: #f1f5f9;
-            border-bottom: 2px solid #cbd5e1;
-        }}
-        th {{
-            padding: 14px 16px;
-            font-weight: 800;
-            text-transform: uppercase;
-            font-size: 12px;
-            letter-spacing: 0.05em;
-            color: #475569;
-            text-align: left;
-            border-right: 1px solid #e2e8f0;
-        }}
-        th.text-center, td.text-center {{ text-align: center; }}
-        th.text-right, td.text-right {{ text-align: right; }}
-
-        tbody tr {{
-            border-bottom: 1px solid #e2e8f0;
-            transition: background 0.1s;
-        }}
-        tbody tr:nth-child(even) {{ background: #fafafa; }}
-        td {{
-            padding: 12px 16px;
-            border-right: 1px solid #e2e8f0;
-            vertical-align: middle;
-        }}
-
-        .col-num {{ width: 40px; text-align: center; font-weight: 700; color: #94a3b8; }}
-        .col-service {{ width: 140px; font-weight: 800; font-size: 12px; text-transform: uppercase; }}
-        .service-adl {{ color: #b91c1c; }}
-        .service-adtv {{ color: #0369a1; }}
-        .col-node {{ font-family: 'JetBrains Mono', monospace; font-size: 13px; color: #0f172a; max-width: 440px; word-break: break-all; }}
-        .col-center {{ font-weight: 600; color: #334155; }}
-        .col-tl {{ font-weight: 600; color: #475569; }}
-        .col-count {{ width: 90px; text-align: center; font-size: 18px; font-weight: 900; }}
-        .count-bad {{ color: #dc2626; background: #fef2f2; }}
-        .col-age {{ width: 80px; text-align: center; font-family: 'JetBrains Mono', monospace; font-weight: 700; color: #64748b; }}
-        .col-status {{ width: 150px; text-align: center; }}
-
-        .badge {{
+            padding: 16px;
             display: inline-block;
-            padding: 4px 10px;
-            border-radius: 6px;
-            font-size: 11px;
-            font-weight: 800;
-            text-transform: uppercase;
-            letter-spacing: 0.04em;
         }}
-        .badge-adl {{ background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }}
-        .badge-adtv {{ background: #e0f2fe; color: #075985; border: 1px solid #7dd3fc; }}
-
-        .col-empty {{
-            text-align: center;
-            padding: 60px 20px;
-            background: #f8fafc;
-        }}
-        .empty-banner {{
+        .report-wrapper {{
             display: flex;
             flex-direction: column;
-            align-items: center;
-            gap: 8px;
+            gap: 20px;
+            background: #ffffff;
         }}
-        .empty-icon {{
-            font-size: 48px;
-            color: #16a34a;
+        .report-table {{
+            border-collapse: collapse;
+            width: 620px;
+            border: 1px solid #000000;
+            background: #ffffff;
+            color: #000000;
         }}
-        .empty-banner strong {{
-            font-size: 20px;
-            color: #16a34a;
+        .title-cell {{
+            background-color: #FFC000 !important;
+            color: #000000 !important;
+            font-weight: bold;
+            font-size: 15px;
+            text-align: center;
+            padding: 6px 10px;
+            border: 1px solid #000000;
+            letter-spacing: 0.3px;
         }}
-        .empty-banner p {{
+        th.col-center, th.col-node, th.col-count {{
+            background-color: #D9E1F2 !important;
+            color: #000000 !important;
+            font-weight: bold;
             font-size: 14px;
-            color: #64748b;
+            padding: 5px 8px;
+            border: 1px solid #000000;
         }}
+        th.col-center {{ width: 34%; text-align: left; }}
+        th.col-node {{ width: 48%; text-align: left; }}
+        th.col-count {{ width: 18%; text-align: right; }}
 
-        /* Footer */
-        .footer {{
-            background: #f8fafc;
-            padding: 14px 30px;
-            border-top: 1px solid #e2e8f0;
-            display: flex;
-            justify-content: space-between;
-            font-size: 12px;
+        .data-center {{
+            background-color: #FFFFFF;
+            color: #000000;
+            font-weight: bold;
+            text-transform: uppercase;
+            vertical-align: middle;
+            text-align: left;
+            padding: 4px 8px;
+            border: 1px solid #000000;
+            font-size: 13px;
+        }}
+        .data-node {{
+            background-color: #FFFFFF;
+            color: #000000;
+            font-weight: normal;
+            text-transform: uppercase;
+            vertical-align: middle;
+            text-align: left;
+            padding: 4px 8px;
+            border: 1px solid #000000;
+            font-size: 13px;
+            word-break: break-word;
+        }}
+        .data-count {{
+            background-color: #FFFFFF;
+            color: #000000;
+            font-weight: normal;
+            vertical-align: middle;
+            text-align: right;
+            padding: 4px 8px;
+            border: 1px solid #000000;
+            font-size: 13px;
+        }}
+        .empty-cell {{
+            text-align: center;
+            padding: 10px;
+            font-weight: bold;
+            color: #15803d;
+            background: #ffffff;
+            border: 1px solid #000000;
+            font-size: 13px;
+        }}
+        .footer-note {{
+            text-align: right;
+            font-size: 11px;
             color: #64748b;
             font-weight: 600;
+            margin-top: -12px;
+            margin-right: 4px;
         }}
     </style>
 </head>
 <body>
-    <div class="card">
-        <div class="header">
-            <div class="header-title">
-                <h1>&#128680; Fiber Node Outage Alert</h1>
-                <p>Asianet Operations Monitoring &bull; Region: <strong>{region_name}</strong> &bull; Generated: {now_str}</p>
-            </div>
-            <div class="header-meta">
-                <div class="meta-pill">
-                    <span>BREACHED NODES</span>
-                    <strong>{total_breaches}</strong>
-                </div>
-                <div class="meta-pill">
-                    <span>CRITERIA</span>
-                    <strong>ADL &ge; {adl_thresh} | ADTv &ge; {adtv_thresh}</strong>
-                </div>
-            </div>
-        </div>
-
-        <table>
-            <thead>
-                <tr>
-                    <th class="col-num">#</th>
-                    <th class="col-service">Service</th>
-                    <th class="col-node">Fiber Node</th>
-                    <th class="col-center">Center / Area</th>
-                    <th class="col-tl">Team Leader</th>
-                    <th class="col-count text-center">Pending</th>
-                    <th class="col-age text-center">Age</th>
-                    <th class="col-status text-center">Threshold</th>
-                </tr>
-            </thead>
-            <tbody>
-                {rows_html}
-            </tbody>
-        </table>
-
-        <div class="footer">
-            <span>&bull; Automated 45-Minute Outage Detection Loop</span>
-            <span>Asianet Network Operations Tracker &bull; Confidential</span>
-        </div>
+    <div class="report-wrapper">
+        {adl_table_html}
+        {adtv_table_html}
+        <div class="footer-note">{html.escape(region_name)} &bull; {now_str}</div>
     </div>
 </body>
 </html>"""
 
-    # Render with Playwright
+    # Render with Playwright at 2.5x High-DPI scale
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page(device_scale_factor=2.5)
         page.set_content(html_content, wait_until="networkidle")
-        card = page.locator(".card")
-        card.screenshot(path=str(dest), type="jpeg", quality=95)
+        report = page.locator(".report-wrapper")
+        report.screenshot(path=str(dest), type="jpeg", quality=95)
         browser.close()
 
-    print(f"[Fiber Node Engine] High-DPI Alert Image rendered: {dest.name}")
+    print(f"[Fiber Node Engine] Exact Excel-Style Alert Image rendered: {dest.name}")
     return dest
 
 
