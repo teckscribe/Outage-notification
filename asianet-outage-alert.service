@@ -7,8 +7,8 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=psms
-WorkingDirectory=/home/psms/Outage Alert
-ExecStart=/bin/bash -c "cd '/home/psms/Outage Alert' && exec ./.venv/bin/python main.py --server"
+WorkingDirectory="/home/psms/Outage Notification"
+ExecStart=/bin/bash -c "cd '/home/psms/Outage Notification' && exec ./.venv/bin/python main.py --server"
 Restart=always
 RestartSec=10
 TimeoutStartSec=60
@@ -17,7 +17,7 @@ Environment="PORT=8301"
 Environment="WHATSAPP_BOT_PORT=8300"
 Environment="WHATSAPP_BOT_URL=http://localhost:8300"
 Environment="HOME=/home/psms"
-Environment="PATH=/home/psms/Outage Alert/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+Environment="PATH=/home/psms/Outage Notification/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 # Standard sandbox allowances for Playwright & SQLite persistence
 LimitNOFILE=65535

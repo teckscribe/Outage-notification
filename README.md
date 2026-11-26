@@ -48,9 +48,10 @@ Automated 24/7 operations alerting engine for Asianet Broadband (ADL) and Digita
 - WhatsApp Bot Port: **`8300`**
 
 ### 2. Automated One-Command Installation
-Clone or copy the project to your Ubuntu user directory (e.g., `/home/<user>/Outage Alert`):
+Clone or copy the project to your Ubuntu directory:
 ```bash
-cd "/home/$USER/Outage Alert"
+git clone https://github.com/teckscribe/Outage-notification.git "/home/psms/Outage Notification"
+cd "/home/psms/Outage Notification"
 chmod +x setup_ubuntu.sh
 ./setup_ubuntu.sh
 ```
