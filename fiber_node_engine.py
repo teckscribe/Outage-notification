@@ -179,7 +179,7 @@ def build_fiber_node_service_message(
     if not grouped_centers:
         return None
 
-    lines = [f"*🛑 {service_name} Pending Tickets - Nodes with >= {threshold} Tickets*", ""]
+    lines = [f"🛑 *{service_name} Pending - Nodes with >= {threshold} Tickets*", ""]
 
     for idx, (center, nodes) in enumerate(grouped_centers):
         lines.append(f"📍 *{center}*")
