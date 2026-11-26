@@ -157,11 +157,13 @@ async def background_scheduler_loop():
                 continue
 
             schedules = db_manager.get_schedule_times()
-            now = datetime.now()
 
             for sched in schedules:
                 if not sched.get("is_enabled", 1):
                     continue
+
+                # Fresh clock read per schedule so a slow earlier schedule cannot leak past end_time
+                now = datetime.now()
 
                 sched_id = sched["id"]
                 rpt_type = sched.get("report_type", "")
@@ -169,13 +171,16 @@ async def background_scheduler_loop():
                 start_time = sched.get("start_time") or "00:00"
                 end_time = sched.get("end_time") or "23:59"
                 last_run = sched.get("last_run")
+                retry_key = f"retry_state_{sched_id}"
 
                 # Check if current time is within active operating window
                 if not is_time_within_window(start_time, end_time, now=now):
+                    # Drop any pending retry once outside operating hours so it never fires after end_time
+                    if db_manager.get_setting(retry_key, ""):
+                        db_manager.set_setting(retry_key, "")
                     continue
 
                 # Pending retry after a failed / interrupted dispatch (persisted across restarts)
-                retry_key = f"retry_state_{sched_id}"
                 retry_raw = db_manager.get_setting(retry_key, "")
                 retry_due = False
                 retry_count = 0
@@ -189,8 +194,13 @@ async def background_scheduler_loop():
 
                 if retry_due or is_interval_due(last_run, interval, now=now):
                     tag = f" (retry {retry_count}/{SCHEDULER_MAX_RETRIES})" if retry_due else ""
-                    print(f"\n[Scheduler] Due trigger reached for '{sched.get('label', rpt_type)}'{tag} (Interval: {interval}m, Hours: {start_time}-{end_time})!")
                     async with _cycle_lock:
+                        # Re-verify end_time AFTER acquiring the lock (in case another run kept the lock past end_time)
+                        if not is_time_within_window(start_time, end_time, now=datetime.now()):
+                            print(f"[Scheduler] Skipping '{sched.get('label', rpt_type)}' — active window ({start_time}-{end_time}) ended while waiting for lock.")
+                            db_manager.set_setting(retry_key, "")
+                            continue
+                        print(f"\n[Scheduler] Due trigger reached for '{sched.get('label', rpt_type)}'{tag} (Interval: {interval}m, Hours: {start_time}-{end_time})!")
                         _mark_inflight(sched_id)
                         try:
                             if rpt_type == "fiber_node_alert":
