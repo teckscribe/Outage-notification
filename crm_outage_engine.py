@@ -496,6 +496,18 @@ def execute_crm_outages_cycle(
             dispatch_status = "NO_TARGETS (No enabled dispatch rules for crm_outage)"
             print("  [!] Notice: No target recipients configured in dispatch rules.")
 
+    # Cache latest messages for web dashboard
+    try:
+        import json
+        with open(OUTPUT_DIR / "crm_outage_messages.json", "w", encoding="utf-8") as f:
+            json.dump({
+                "updated_at": now_str,
+                "messages": outage_messages,
+                "total_outages": total_outages,
+            }, f, indent=2)
+    except Exception:
+        pass
+
     print(f"[CYCLE END] Result: {dispatch_status}\n")
     return {
         "status": "OK",

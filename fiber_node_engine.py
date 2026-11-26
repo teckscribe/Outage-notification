@@ -547,6 +547,18 @@ def execute_fiber_node_alert_cycle(
             dispatch_status = "NO_TARGETS (No enabled dispatch rules for fiber_node_alert)"
             print("  [!] Notice: No target recipients configured in dispatch rules.")
 
+    # Cache latest messages for web dashboard
+    try:
+        import json
+        with open(OUTPUT_DIR / "fiber_node_messages.json", "w", encoding="utf-8") as f:
+            json.dump({
+                "updated_at": now_str,
+                "messages": alert_messages,
+                "total_breaches": total_breaches,
+            }, f, indent=2)
+    except Exception:
+        pass
+
     print(f"[CYCLE END] Result: {dispatch_status}\n")
     return {
         "status": "OK",

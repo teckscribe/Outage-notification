@@ -233,19 +233,64 @@
     }
     .form-control:focus { border-color: var(--primary); }
 
-    /* Image Preview Container */
-    .preview-box {
-      background: #0f172a;
+    /* WhatsApp Message Bubbles Preview Container */
+    .message-preview-container {
+      display: flex;
+      flex-direction: column;
+      gap: 1.25rem;
+      padding: 1.25rem;
+      background: #0b141a;
       border-radius: var(--radius);
-      padding: 1rem;
-      text-align: center;
-      overflow-x: auto;
+      border: 1px solid var(--border);
+      min-height: 180px;
     }
-    .preview-box img {
-      max-width: 100%;
-      height: auto;
+    .wa-bubble-card {
+      background: #1f2c34;
+      border-radius: 8px;
+      padding: 1.25rem;
+      border-left: 4px solid #25d366;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+      color: #e9edef;
+    }
+    .wa-bubble-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 0.85rem;
+      padding-bottom: 0.5rem;
+      border-bottom: 1px solid rgba(255,255,255,0.1);
+      font-size: 0.82rem;
+      color: #8696a0;
+      font-weight: 600;
+    }
+    .wa-bubble-body {
+      white-space: pre-wrap;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-size: 0.95rem;
+      line-height: 1.6;
+      color: #e9edef;
+    }
+    .wa-bubble-body strong {
+      color: #ffffff;
+      font-weight: 700;
+    }
+    .wa-code {
+      background: rgba(255,255,255,0.12);
+      color: #25d366;
+      padding: 2px 6px;
       border-radius: 4px;
-      box-shadow: 0 4px 12px rgba(0,0,0,0.5);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 0.88rem;
+    }
+    .empty-message-banner {
+      display: flex;
+      align-items: center;
+      gap: 1rem;
+      padding: 2rem;
+      background: rgba(37, 211, 102, 0.08);
+      border: 1px dashed rgba(37, 211, 102, 0.4);
+      border-radius: 8px;
+      color: #25d366;
     }
 
     /* Modal */
@@ -359,14 +404,14 @@
         </div>
       </div>
 
-      <!-- Preview Image Card -->
+      <!-- Custom Messages Preview Card -->
       <div class="card">
         <div class="card-title">
-          <span>High-DPI Alert Card Preview</span>
-          <button class="btn btn-secondary btn-sm" onclick="refreshFiberNodePreview()">Refresh Preview</button>
+          <span>Live Customer Messages Preview (WhatsApp Format)</span>
+          <button class="btn btn-secondary btn-sm" onclick="loadFiberNodePreview()">Refresh Messages</button>
         </div>
-        <div class="preview-box">
-          <img id="img-fn-preview" src="/output/Fiber_Node_Outage_Alert.jpg" alt="Fiber Node Alert Preview" onerror="this.src='https://placehold.co/1200x400/1e293b/ffffff?text=No+Alert+Image+Generated+Yet';">
+        <div id="fn-message-preview-container" class="message-preview-container">
+          <div style="color: var(--text-muted); font-size: 0.9rem;">Loading latest customer messages...</div>
         </div>
       </div>
     </div>
@@ -406,14 +451,14 @@
         </div>
       </div>
 
-      <!-- Preview Image Card -->
+      <!-- Custom Messages Preview Card -->
       <div class="card">
         <div class="card-title">
-          <span>CRM Outages Report Card Preview</span>
-          <button class="btn btn-secondary btn-sm" onclick="refreshCrmOutagePreview()">Refresh Preview</button>
+          <span>Live Customer Outage Messages Preview (WhatsApp Format)</span>
+          <button class="btn btn-secondary btn-sm" onclick="loadCrmOutagePreview()">Refresh Messages</button>
         </div>
-        <div class="preview-box">
-          <img id="img-outage-preview" src="/output/CRM_Pending_Outages_Report.jpg" alt="CRM Outages Preview" onerror="this.src='https://placehold.co/1200x400/1e293b/ffffff?text=No+Outage+Image+Generated+Yet';">
+        <div id="outage-message-preview-container" class="message-preview-container">
+          <div style="color: var(--text-muted); font-size: 0.9rem;">Loading latest customer messages...</div>
         </div>
       </div>
     </div>
@@ -600,6 +645,8 @@
       document.querySelectorAll('.tab-pane').forEach(pane => pane.classList.remove('active'));
       event.currentTarget.classList.add('active');
       document.getElementById('tab-' + tabId).classList.add('active');
+      if (tabId === 'fiber-node') loadFiberNodePreview();
+      if (tabId === 'crm-outages') loadCrmOutagePreview();
       if (tabId === 'routing') loadRoutingAndSchedules();
       if (tabId === 'whatsapp') checkWaStatus();
       if (tabId === 'logs') loadLogs();
@@ -644,6 +691,78 @@
       alert('Thresholds saved successfully!');
     }
 
+    // WhatsApp Markdown and Preview Renderers
+    function formatWhatsAppMarkdown(text) {
+      if (!text) return '';
+      let html = text
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+      html = html.replace(/`([^`]+)`/g, '<span class="wa-code">$1</span>');
+      html = html.replace(/\*([^*]+)\*/g, '<strong>$1</strong>');
+      return html;
+    }
+
+    function copyMessageText(btn, text) {
+      navigator.clipboard.writeText(text).then(() => {
+        const original = btn.innerText;
+        btn.innerText = 'Copied!';
+        setTimeout(() => { btn.innerText = original; }, 2000);
+      });
+    }
+
+    function renderMessageBubbles(containerId, messages, emptyNotice) {
+      const container = document.getElementById(containerId);
+      if (!container) return;
+      if (!messages || messages.length === 0) {
+        container.innerHTML = `
+          <div class="empty-message-banner">
+            <span style="font-size: 1.5rem;">✅</span>
+            <div>
+              <div style="font-weight: 700; font-size: 1rem;">${emptyNotice || 'No pending issues found.'}</div>
+              <div style="font-size: 0.85rem; opacity: 0.85; margin-top: 2px;">Condition is completely clear. No alert messages required or dispatched.</div>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      container.innerHTML = messages.map((msg, idx) => {
+        const rawEscaped = encodeURIComponent(msg);
+        return `
+          <div class="wa-bubble-card">
+            <div class="wa-bubble-header">
+              <span>MESSAGE #${idx + 1} &bull; DISPATCH PAYLOAD</span>
+              <button class="btn btn-secondary btn-sm" style="padding: 2px 8px; font-size: 0.75rem;" onclick="copyMessageText(this, decodeURIComponent('${rawEscaped}'))">Copy Text</button>
+            </div>
+            <div class="wa-bubble-body">${formatWhatsAppMarkdown(msg)}</div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function loadFiberNodePreview() {
+      const container = document.getElementById('fn-message-preview-container');
+      try {
+        const res = await fetch('/api/fiber-node/status');
+        const data = await res.json();
+        renderMessageBubbles('fn-message-preview-container', data.messages, 'All Nodes Normal (No pending tickets >= threshold). No alert required.');
+      } catch (e) {
+        if (container) container.innerHTML = `<div style="color: var(--danger);">Failed to load messages: ${e.message}</div>`;
+      }
+    }
+
+    async function loadCrmOutagePreview() {
+      const container = document.getElementById('outage-message-preview-container');
+      try {
+        const res = await fetch('/api/crm-outage/status');
+        const data = await res.json();
+        renderMessageBubbles('outage-message-preview-container', data.messages, 'All Normal (No pending outages in CRM). No alert required.');
+      } catch (e) {
+        if (container) container.innerHTML = `<div style="color: var(--danger);">Failed to load messages: ${e.message}</div>`;
+      }
+    }
+
     // Fiber Node Execution
     async function runFiberNodeCycleNow() {
       const box = document.getElementById('fn-status-box');
@@ -656,7 +775,7 @@
         });
         const data = await res.json();
         box.innerText = `Cycle Finished: ${data.status} | Breached Nodes: ${data.total_breaches} | Dispatch: ${data.dispatch_status}`;
-        refreshFiberNodePreview();
+        loadFiberNodePreview();
       } catch (e) {
         box.innerText = 'Execution Error: ' + e.message;
       }
@@ -676,10 +795,6 @@
       box.innerText = `Test Sent: ${data.status} to ${target}`;
     }
 
-    function refreshFiberNodePreview() {
-      document.getElementById('img-fn-preview').src = '/output/Fiber_Node_Outage_Alert.jpg?t=' + Date.now();
-    }
-
     // CRM Outages Execution
     async function runCrmOutagesCycleNow() {
       const box = document.getElementById('outage-status-box');
@@ -692,7 +807,7 @@
         });
         const data = await res.json();
         box.innerText = `Cycle Finished: ${data.status} | Active Outages: ${data.total_outages} | Dispatch: ${data.dispatch_status}`;
-        refreshCrmOutagePreview();
+        loadCrmOutagePreview();
       } catch (e) {
         box.innerText = 'Execution Error: ' + e.message;
       }
@@ -710,10 +825,6 @@
       });
       const data = await res.json();
       box.innerText = `Test Sent: ${data.status} to ${target}`;
-    }
-
-    function refreshCrmOutagePreview() {
-      document.getElementById('img-outage-preview').src = '/output/CRM_Pending_Outages_Report.jpg?t=' + Date.now();
     }
 
     // Routing & Schedules
@@ -979,6 +1090,8 @@
     // Init on load
     window.onload = function() {
       loadStatus();
+      loadFiberNodePreview();
+      loadCrmOutagePreview();
     };
   </script>
 </body>

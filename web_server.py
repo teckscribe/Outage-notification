@@ -12,6 +12,7 @@ FastAPI Operations Server & 24/7 Scheduler for Outage Alert System.
 """
 
 import asyncio
+import json
 import os
 import sys
 import threading
@@ -21,6 +22,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+import pandas as pd
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -223,11 +225,43 @@ def toggle_scheduler():
 @app.get("/api/fiber-node/status")
 def get_fiber_node_status():
     thresh = db_manager.get_thresholds()
-    image_exists = FIBER_NODE_ALERT_IMAGE_PATH.exists()
+    cached_file = OUTPUT_DIR / "fiber_node_messages.json"
+    messages = []
+    updated_at = None
+    if cached_file.exists():
+        try:
+            with open(cached_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                messages = data.get("messages", [])
+                updated_at = data.get("updated_at")
+        except Exception:
+            pass
+
+    if not messages:
+        try:
+            from crm_downloader import get_latest_local_tickets
+            from fiber_node_engine import analyze_fiber_node_complaints, get_fiber_node_whatsapp_messages
+            adl_file, adtv_file = get_latest_local_tickets()
+            if adl_file and adtv_file:
+                df_adl = pd.read_excel(adl_file)
+                df_adtv = pd.read_excel(adtv_file)
+                analysis = analyze_fiber_node_complaints(
+                    df_adl, df_adtv,
+                    adl_threshold=thresh["adl_min_tickets"],
+                    adtv_threshold=thresh["adtv_min_tickets"],
+                )
+                messages = get_fiber_node_whatsapp_messages(
+                    analysis,
+                    adl_thresh=thresh["adl_min_tickets"],
+                    adtv_thresh=thresh["adtv_min_tickets"],
+                )
+        except Exception:
+            pass
+
     return {
         "thresholds": thresh,
-        "image_url": f"/output/{FIBER_NODE_ALERT_IMAGE_PATH.name}?t={int(time.time())}" if image_exists else None,
-        "image_exists": image_exists,
+        "messages": messages,
+        "updated_at": updated_at,
     }
 
 
@@ -285,10 +319,34 @@ def set_fiber_node_thresholds(payload: ThresholdPayload):
 
 @app.get("/api/crm-outage/status")
 def get_crm_outage_status():
-    image_exists = CRM_OUTAGE_ALERT_IMAGE_PATH.exists()
+    cached_file = OUTPUT_DIR / "crm_outage_messages.json"
+    messages = []
+    updated_at = None
+    if cached_file.exists():
+        try:
+            with open(cached_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                messages = data.get("messages", [])
+                updated_at = data.get("updated_at")
+        except Exception:
+            pass
+
+    if not messages:
+        try:
+            from crm_downloader import get_latest_local_outages
+            from crm_outage_engine import analyze_crm_outages, get_crm_outage_whatsapp_messages
+            adl_file, adtv_file = get_latest_local_outages()
+            if adl_file and adtv_file:
+                df_adl = pd.read_excel(adl_file)
+                df_adtv = pd.read_excel(adtv_file)
+                analysis = analyze_crm_outages(df_adl, df_adtv)
+                messages = get_crm_outage_whatsapp_messages(analysis)
+        except Exception:
+            pass
+
     return {
-        "image_url": f"/output/{CRM_OUTAGE_ALERT_IMAGE_PATH.name}?t={int(time.time())}" if image_exists else None,
-        "image_exists": image_exists,
+        "messages": messages,
+        "updated_at": updated_at,
     }
 
 
