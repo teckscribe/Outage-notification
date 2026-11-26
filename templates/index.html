@@ -423,6 +423,7 @@
       <div class="card">
         <div class="card-title">
           <span>Configured Interval Schedulers</span>
+          <button class="btn btn-primary btn-sm" onclick="openAddScheduleModal()">+ Add New Schedule</button>
         </div>
         <table class="data-table" id="table-schedules">
           <thead>
@@ -430,11 +431,12 @@
               <th>ID</th>
               <th>Task Label</th>
               <th>Report Type</th>
-              <th>Interval (Minutes)</th>
+              <th>Interval</th>
+              <th>Active Hours (Window)</th>
               <th>Status</th>
               <th>Last Run</th>
               <th>Last Result</th>
-              <th>Action</th>
+              <th>Actions</th>
             </tr>
           </thead>
           <tbody><!-- Populated via JS --></tbody>
@@ -452,6 +454,7 @@
               <th>Rule Name</th>
               <th>Report Type</th>
               <th>Target WhatsApp Groups / Numbers</th>
+              <th>Description</th>
               <th>Status</th>
               <th>Actions</th>
             </tr>
@@ -497,10 +500,73 @@
     </div>
   </main>
 
-  <!-- Add Rule Modal -->
+  <!-- Add / Edit Schedule Modal -->
+  <div class="modal-backdrop" id="modal-schedule">
+    <div class="modal-content" style="max-width: 540px;">
+      <div class="card-title">
+        <span id="modal-sched-title">Configure Interval Schedule</span>
+      </div>
+      <input type="hidden" id="modal-sched-id" value="">
+      <div class="form-group">
+        <label>Task Label</label>
+        <input type="text" id="modal-sched-label" class="form-control" placeholder="e.g. 45-Minute Fiber Node Complaint Check">
+      </div>
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
+        <div class="form-group">
+          <label>Report Type</label>
+          <select id="modal-sched-type" class="form-control">
+            <option value="fiber_node_alert">Fiber Node Outage Alert (45m)</option>
+            <option value="crm_outage">CRM Pending Outages (4h)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Interval (Minutes)</label>
+          <input type="number" id="modal-sched-interval" class="form-control" value="45" min="1">
+        </div>
+      </div>
+
+      <div style="margin: 0.75rem 0; padding: 0.85rem; background: var(--bg-main); border-radius: var(--radius); border: 1px solid var(--border);">
+        <div style="font-size: 0.82rem; font-weight: 700; color: var(--text-main); margin-bottom: 0.5rem; display: flex; align-items: center; justify-content: space-between;">
+          <span>Active Operating Hours (Time Window)</span>
+          <span style="font-size: 0.75rem; color: var(--text-muted); font-weight: 500;">24-hour format (HH:MM)</span>
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
+          <div class="form-group" style="margin-bottom: 0;">
+            <label style="font-size: 0.75rem;">Start Time</label>
+            <input type="time" id="modal-sched-start" class="form-control" value="00:00">
+          </div>
+          <div class="form-group" style="margin-bottom: 0;">
+            <label style="font-size: 0.75rem;">End Time</label>
+            <input type="time" id="modal-sched-end" class="form-control" value="23:59">
+          </div>
+        </div>
+        <p style="font-size: 0.75rem; color: var(--text-muted); margin-top: 0.5rem; line-height: 1.35;">
+          The alert check will only trigger when current time is between Start Time and End Time (e.g. <code>08:00</code> to <code>22:00</code>). Set <code>00:00</code> to <code>23:59</code> for 24/7 continuous operation.
+        </p>
+      </div>
+
+      <div class="form-group">
+        <label>Schedule Status</label>
+        <select id="modal-sched-enabled" class="form-control">
+          <option value="1">Enabled (Active)</option>
+          <option value="0">Paused (Disabled)</option>
+        </select>
+      </div>
+
+      <div style="display: flex; gap: 0.5rem; justify-content: flex-end; margin-top: 1.25rem;">
+        <button class="btn btn-secondary" onclick="closeScheduleModal()">Cancel</button>
+        <button class="btn btn-primary" onclick="submitSchedule()">Save Schedule</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add / Edit Rule Modal -->
   <div class="modal-backdrop" id="modal-rule">
     <div class="modal-content">
-      <div class="card-title">Add Dispatch Routing Rule</div>
+      <div class="card-title">
+        <span id="modal-rule-title">Add Dispatch Routing Rule</span>
+      </div>
+      <input type="hidden" id="modal-rule-id" value="">
       <div class="form-group">
         <label>Rule Name</label>
         <input type="text" id="modal-rule-name" class="form-control" placeholder="e.g. TCR Outage Dispatch">
@@ -656,20 +722,33 @@
       const resSched = await fetch('/api/schedules');
       const schedules = await resSched.json();
       const tbodySched = document.querySelector('#table-schedules tbody');
-      tbodySched.innerHTML = schedules.map(s => `
+      tbodySched.innerHTML = schedules.map(s => {
+        const st = s.start_time || '00:00';
+        const et = s.end_time || '23:59';
+        const isAllDay = (st === '00:00' && (et === '23:59' || et === '24:00'));
+        const hoursBadge = isAllDay 
+          ? '<span class="badge badge-success">24/7 All Day</span>' 
+          : `<span class="badge badge-warning" style="font-family: 'JetBrains Mono', monospace;">${st} - ${et}</span>`;
+
+        return `
         <tr>
           <td>#${s.id}</td>
           <td><strong>${s.label}</strong></td>
           <td><code>${s.report_type}</code></td>
           <td>${s.interval_minutes} mins</td>
+          <td>${hoursBadge}</td>
           <td><span class="badge ${s.is_enabled ? 'badge-success' : 'badge-danger'}">${s.is_enabled ? 'ENABLED' : 'PAUSED'}</span></td>
           <td>${s.last_run || 'Never'}</td>
-          <td>${s.last_status || '-'}</td>
+          <td style="max-width: 250px; font-size: 0.8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${s.last_status || ''}">${s.last_status || '-'}</td>
           <td>
-            <button class="btn btn-secondary btn-sm" onclick="toggleSchedule(${s.id})">${s.is_enabled ? 'Pause' : 'Enable'}</button>
+            <div style="display: flex; gap: 0.35rem;">
+              <button class="btn btn-secondary btn-sm" onclick='openEditScheduleModal(${JSON.stringify(s)})'>Edit</button>
+              <button class="btn btn-secondary btn-sm" onclick="toggleSchedule(${s.id})">${s.is_enabled ? 'Pause' : 'Enable'}</button>
+              <button class="btn btn-danger btn-sm" onclick="deleteSchedule(${s.id})">Delete</button>
+            </div>
           </td>
         </tr>
-      `).join('');
+      `}).join('');
 
       // Load Rules
       const resRules = await fetch('/api/dispatch-rules');
@@ -680,17 +759,141 @@
           <td><strong>${r.rule_name}</strong></td>
           <td><code>${r.report_type}</code></td>
           <td>${r.target_recipients}</td>
+          <td><small style="color: var(--text-muted);">${r.description || '-'}</small></td>
           <td><span class="badge ${r.is_enabled ? 'badge-success' : 'badge-danger'}">${r.is_enabled ? 'ACTIVE' : 'MUTED'}</span></td>
           <td>
-            <button class="btn btn-secondary btn-sm" onclick="toggleRule(${r.id})">${r.is_enabled ? 'Mute' : 'Activate'}</button>
-            <button class="btn btn-danger btn-sm" onclick="deleteRule(${r.id})">Delete</button>
+            <div style="display: flex; gap: 0.35rem;">
+              <button class="btn btn-secondary btn-sm" onclick='openEditRuleModal(${JSON.stringify(r)})'>Edit</button>
+              <button class="btn btn-secondary btn-sm" onclick="toggleRule(${r.id})">${r.is_enabled ? 'Mute' : 'Activate'}</button>
+              <button class="btn btn-danger btn-sm" onclick="deleteRule(${r.id})">Delete</button>
+            </div>
           </td>
         </tr>
       `).join('');
     }
 
+    // Schedule Operations
+    function openAddScheduleModal() {
+      document.getElementById('modal-sched-id').value = '';
+      document.getElementById('modal-sched-title').innerText = 'Add New Interval Schedule';
+      document.getElementById('modal-sched-label').value = '';
+      document.getElementById('modal-sched-type').value = 'fiber_node_alert';
+      document.getElementById('modal-sched-interval').value = '45';
+      document.getElementById('modal-sched-start').value = '08:00';
+      document.getElementById('modal-sched-end').value = '22:00';
+      document.getElementById('modal-sched-enabled').value = '1';
+      document.getElementById('modal-schedule').classList.add('active');
+    }
+
+    function openEditScheduleModal(s) {
+      document.getElementById('modal-sched-id').value = s.id;
+      document.getElementById('modal-sched-title').innerText = `Edit Interval Schedule #${s.id}`;
+      document.getElementById('modal-sched-label').value = s.label || '';
+      document.getElementById('modal-sched-type').value = s.report_type || 'fiber_node_alert';
+      document.getElementById('modal-sched-interval').value = s.interval_minutes || 45;
+      document.getElementById('modal-sched-start').value = s.start_time || '00:00';
+      document.getElementById('modal-sched-end').value = s.end_time || '23:59';
+      document.getElementById('modal-sched-enabled').value = s.is_enabled ? '1' : '0';
+      document.getElementById('modal-schedule').classList.add('active');
+    }
+
+    function closeScheduleModal() {
+      document.getElementById('modal-schedule').classList.remove('active');
+    }
+
+    async function submitSchedule() {
+      const schedId = document.getElementById('modal-sched-id').value;
+      const label = document.getElementById('modal-sched-label').value.trim();
+      const interval = parseInt(document.getElementById('modal-sched-interval').value);
+      if (!label) return alert('Task Label is required');
+      if (!interval || interval <= 0) return alert('Interval must be greater than 0');
+
+      const payload = {
+        label: label,
+        report_type: document.getElementById('modal-sched-type').value,
+        interval_minutes: interval,
+        start_time: document.getElementById('modal-sched-start').value || '00:00',
+        end_time: document.getElementById('modal-sched-end').value || '23:59',
+        is_enabled: parseInt(document.getElementById('modal-sched-enabled').value)
+      };
+
+      if (schedId) {
+        await fetch(`/api/schedules/${schedId}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+      } else {
+        await fetch('/api/schedules', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+      }
+      closeScheduleModal();
+      loadRoutingAndSchedules();
+    }
+
     async function toggleSchedule(id) {
       await fetch(`/api/schedules/${id}/toggle`, { method: 'POST' });
+      loadRoutingAndSchedules();
+    }
+
+    async function deleteSchedule(id) {
+      if (!confirm(`Are you sure you want to delete Schedule #${id}?`)) return;
+      await fetch(`/api/schedules/${id}`, { method: 'DELETE' });
+      loadRoutingAndSchedules();
+    }
+
+    // Rule Operations
+    function openAddRuleModal() {
+      document.getElementById('modal-rule-id').value = '';
+      document.getElementById('modal-rule-title').innerText = 'Add Dispatch Routing Rule';
+      document.getElementById('modal-rule-name').value = '';
+      document.getElementById('modal-rule-type').value = 'fiber_node_alert';
+      document.getElementById('modal-rule-targets').value = '';
+      document.getElementById('modal-rule-desc').value = '';
+      document.getElementById('modal-rule').classList.add('active');
+    }
+
+    function openEditRuleModal(r) {
+      document.getElementById('modal-rule-id').value = r.id;
+      document.getElementById('modal-rule-title').innerText = `Edit Routing Rule #${r.id}`;
+      document.getElementById('modal-rule-name').value = r.rule_name || '';
+      document.getElementById('modal-rule-type').value = r.report_type || 'fiber_node_alert';
+      document.getElementById('modal-rule-targets').value = r.target_recipients || '';
+      document.getElementById('modal-rule-desc').value = r.description || '';
+      document.getElementById('modal-rule').classList.add('active');
+    }
+
+    function closeAddRuleModal() {
+      document.getElementById('modal-rule').classList.remove('active');
+    }
+
+    async function submitAddRule() {
+      const ruleId = document.getElementById('modal-rule-id').value;
+      const payload = {
+        rule_name: document.getElementById('modal-rule-name').value.trim(),
+        report_type: document.getElementById('modal-rule-type').value,
+        target_recipients: document.getElementById('modal-rule-targets').value.trim(),
+        description: document.getElementById('modal-rule-desc').value.trim()
+      };
+      if (!payload.rule_name || !payload.target_recipients) return alert('Rule Name and Targets are required');
+
+      if (ruleId) {
+        await fetch(`/api/dispatch-rules/${ruleId}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+      } else {
+        await fetch('/api/dispatch-rules', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+      }
+      closeAddRuleModal();
       loadRoutingAndSchedules();
     }
 
@@ -702,29 +905,6 @@
     async function deleteRule(id) {
       if (!confirm('Delete this routing rule?')) return;
       await fetch(`/api/dispatch-rules/${id}`, { method: 'DELETE' });
-      loadRoutingAndSchedules();
-    }
-
-    function openAddRuleModal() {
-      document.getElementById('modal-rule').classList.add('active');
-    }
-    function closeAddRuleModal() {
-      document.getElementById('modal-rule').classList.remove('active');
-    }
-    async function submitAddRule() {
-      const payload = {
-        rule_name: document.getElementById('modal-rule-name').value.trim(),
-        report_type: document.getElementById('modal-rule-type').value,
-        target_recipients: document.getElementById('modal-rule-targets').value.trim(),
-        description: document.getElementById('modal-rule-desc').value.trim()
-      };
-      if (!payload.rule_name || !payload.target_recipients) return alert('Rule Name and Targets are required');
-      await fetch('/api/dispatch-rules', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      closeAddRuleModal();
       loadRoutingAndSchedules();
     }
 

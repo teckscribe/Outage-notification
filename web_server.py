@@ -41,7 +41,7 @@ from config import (
 )
 from crm_outage_engine import execute_crm_outages_cycle
 from fiber_node_engine import execute_fiber_node_alert_cycle
-from scheduler_utils import is_interval_due
+from scheduler_utils import is_interval_due, is_time_within_window
 from whatsapp_auth_manager import cancel_login, get_whatsapp_status, logout_session, start_login_flow
 from whatsapp_sender import flash_report_image
 
@@ -73,10 +73,16 @@ async def background_scheduler_loop():
                 sched_id = sched["id"]
                 rpt_type = sched.get("report_type", "")
                 interval = sched.get("interval_minutes", 45)
+                start_time = sched.get("start_time") or "00:00"
+                end_time = sched.get("end_time") or "23:59"
                 last_run = sched.get("last_run")
 
+                # Check if current time is within active operating window
+                if not is_time_within_window(start_time, end_time, now=now):
+                    continue
+
                 if is_interval_due(last_run, interval, now=now):
-                    print(f"\n[Scheduler] Due trigger reached for '{sched.get('label', rpt_type)}' (Interval: {interval}m)!")
+                    print(f"\n[Scheduler] Due trigger reached for '{sched.get('label', rpt_type)}' (Interval: {interval}m, Hours: {start_time}-{end_time})!")
                     async with _cycle_lock:
                         try:
                             if rpt_type == "fiber_node_alert":
@@ -157,6 +163,10 @@ class DispatchRulePayload(BaseModel):
 class SchedulePayload(BaseModel):
     interval_minutes: int
     label: str
+    report_type: Optional[str] = "fiber_node_alert"
+    region_id: Optional[str] = DEFAULT_REGION_ID
+    start_time: Optional[str] = "00:00"
+    end_time: Optional[str] = "23:59"
     is_enabled: Optional[int] = 1
 
 
@@ -373,14 +383,37 @@ def list_schedules():
     return db_manager.get_schedule_times()
 
 
+@app.post("/api/schedules")
+def create_schedule(payload: SchedulePayload):
+    sched_id = db_manager.add_schedule_time(
+        region_id=payload.region_id or DEFAULT_REGION_ID,
+        report_type=payload.report_type or "fiber_node_alert",
+        interval_minutes=payload.interval_minutes,
+        label=payload.label,
+        start_time=payload.start_time or "00:00",
+        end_time=payload.end_time or "23:59",
+        is_enabled=payload.is_enabled if payload.is_enabled is not None else 1,
+    )
+    return {"status": "OK", "schedule_id": sched_id}
+
+
 @app.put("/api/schedules/{schedule_id}")
 def edit_schedule(schedule_id: int, payload: SchedulePayload):
     db_manager.update_schedule_time(
         schedule_id=schedule_id,
         interval_minutes=payload.interval_minutes,
         label=payload.label,
+        report_type=payload.report_type,
+        start_time=payload.start_time,
+        end_time=payload.end_time,
         is_enabled=payload.is_enabled if payload.is_enabled is not None else 1,
     )
+    return {"status": "OK"}
+
+
+@app.delete("/api/schedules/{schedule_id}")
+def delete_schedule(schedule_id: int):
+    db_manager.delete_schedule_time(schedule_id)
     return {"status": "OK"}
 
 

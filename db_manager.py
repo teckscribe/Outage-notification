@@ -77,12 +77,21 @@ def init_db():
             interval_minutes INTEGER NOT NULL,
             label TEXT,
             is_enabled INTEGER DEFAULT 1,
+            start_time TEXT DEFAULT '00:00',
+            end_time TEXT DEFAULT '23:59',
             last_run TEXT,
             last_status TEXT,
             created_at TEXT,
             FOREIGN KEY (region_id) REFERENCES regions (id) ON DELETE CASCADE
         )
         """)
+
+        # Migration: Ensure start_time and end_time exist in schedule_times
+        sched_cols = [row[1] for row in c.execute("PRAGMA table_info(schedule_times)").fetchall()]
+        if "start_time" not in sched_cols:
+            c.execute("ALTER TABLE schedule_times ADD COLUMN start_time TEXT DEFAULT '00:00'")
+        if "end_time" not in sched_cols:
+            c.execute("ALTER TABLE schedule_times ADD COLUMN end_time TEXT DEFAULT '23:59'")
 
         # 4. Alert Thresholds
         c.execute("""
@@ -288,16 +297,79 @@ def get_schedule_times(region_id: Optional[str] = None) -> List[Dict[str, Any]]:
         return [dict(r) for r in rows]
 
 
-def update_schedule_time(schedule_id: int, interval_minutes: int, label: str, is_enabled: int = 1):
+def add_schedule_time(
+    region_id: str,
+    report_type: str,
+    interval_minutes: int,
+    label: str,
+    start_time: str = "00:00",
+    end_time: str = "23:59",
+    is_enabled: int = 1,
+) -> int:
     with _DB_LOCK:
         conn = get_connection()
-        conn.execute("""
-        UPDATE schedule_times
-        SET interval_minutes = ?, label = ?, is_enabled = ?
-        WHERE id = ?
-        """, (interval_minutes, label.strip(), is_enabled, schedule_id))
+        now_str = datetime.now().isoformat()
+        cur = conn.cursor()
+        cur.execute("""
+        INSERT INTO schedule_times (region_id, report_type, interval_minutes, label, start_time, end_time, is_enabled, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            region_id.lower().strip(),
+            report_type.strip(),
+            int(interval_minutes),
+            label.strip(),
+            start_time.strip() or "00:00",
+            end_time.strip() or "23:59",
+            1 if is_enabled else 0,
+            now_str,
+        ))
+        sched_id = cur.lastrowid
         conn.commit()
         conn.close()
+        return sched_id
+
+
+def update_schedule_time(
+    schedule_id: int,
+    interval_minutes: int,
+    label: str,
+    report_type: Optional[str] = None,
+    start_time: Optional[str] = None,
+    end_time: Optional[str] = None,
+    is_enabled: Optional[int] = None,
+):
+    with _DB_LOCK:
+        conn = get_connection()
+        fields = ["interval_minutes = ?", "label = ?"]
+        params = [int(interval_minutes), label.strip()]
+
+        if report_type is not None:
+            fields.append("report_type = ?")
+            params.append(report_type.strip())
+        if start_time is not None:
+            fields.append("start_time = ?")
+            params.append(start_time.strip() or "00:00")
+        if end_time is not None:
+            fields.append("end_time = ?")
+            params.append(end_time.strip() or "23:59")
+        if is_enabled is not None:
+            fields.append("is_enabled = ?")
+            params.append(1 if is_enabled else 0)
+
+        params.append(schedule_id)
+        sql = f"UPDATE schedule_times SET {', '.join(fields)} WHERE id = ?"
+        conn.execute(sql, tuple(params))
+        conn.commit()
+        conn.close()
+
+
+def delete_schedule_time(schedule_id: int):
+    with _DB_LOCK:
+        conn = get_connection()
+        conn.execute("DELETE FROM schedule_times WHERE id = ?", (schedule_id,))
+        conn.commit()
+        conn.close()
+
 
 
 def update_schedule_last_run(schedule_id: int, status: str = "SUCCESS"):
