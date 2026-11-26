@@ -90,11 +90,13 @@ chmod +x "$APP_DIR"/*.sh 2>/dev/null || true
 
 sudo chown -R "$ACTUAL_USER":"$ACTUAL_USER" "$APP_DIR"
 
-# 5. Systemd Service Creation (Survives Power Outage & Reboot)
+# 5. Systemd Services Creation (Survives Power Outage & Reboot)
 echo ""
-echo "[5/6] Creating systemd service file (/etc/systemd/system/${SERVICE_NAME}.service)..."
+echo "[5/6] Creating systemd service files..."
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+TELEGRAM_SERVICE_FILE="/etc/systemd/system/asianet-outage-telegram.service"
 
+echo "  Creating ${SERVICE_FILE}..."
 sudo bash -c "cat > $SERVICE_FILE" <<EOF
 [Unit]
 Description=Asianet Outage Alert & Notification System (Web Port 8301, Bot Port 8300)
@@ -124,18 +126,47 @@ StandardError=journal
 WantedBy=multi-user.target
 EOF
 
+echo "  Creating ${TELEGRAM_SERVICE_FILE}..."
+sudo bash -c "cat > $TELEGRAM_SERVICE_FILE" <<EOF
+[Unit]
+Description=Asianet Outage Alert - Telegram Operations Control Daemon
+After=network.target network-online.target time-sync.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$ACTUAL_USER
+WorkingDirectory=$ACTUAL_HOME
+ExecStart=/bin/bash -c "cd '$APP_DIR' && export PATH='$APP_DIR/.venv/bin:\$PATH' && exec ./.venv/bin/python telegram_bot.py"
+Restart=always
+RestartSec=10
+TimeoutStartSec=30
+Environment=PYTHONUNBUFFERED=1
+Environment=HOME=$ACTUAL_HOME
+
+LimitNOFILE=65535
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
 # Prevent Ubuntu Desktop from sleeping/suspending when idle
 if command -v systemctl >/dev/null 2>&1; then
     echo "Configuring desktop power settings to prevent automatic sleep/suspend..."
     sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target >/dev/null 2>&1 || true
 fi
 
-# 6. Enable and Start Systemd Service
+# 6. Enable and Start Systemd Services
 echo ""
-echo "[6/6] Reloading systemd, enabling service on boot, and starting operations..."
+echo "[6/6] Reloading systemd, enabling services on boot, and starting operations..."
 sudo systemctl daemon-reload
 sudo systemctl enable "${SERVICE_NAME}.service"
 sudo systemctl restart "${SERVICE_NAME}.service"
+
+sudo systemctl enable asianet-outage-telegram.service
+sudo systemctl restart asianet-outage-telegram.service
 
 echo ""
 echo "========================================================================="
@@ -143,8 +174,10 @@ echo " [SUCCESS] Asianet Outage Alert System is Active & Running!             "
 echo "========================================================================="
 echo "  Web Management UI : http://localhost:8301  (or http://<IP>:8301)"
 echo "  WhatsApp Bot Port : 8300 (http://localhost:8300)"
-echo "  Service Status    : sudo systemctl status ${SERVICE_NAME}"
-echo "  Live System Logs  : sudo journalctl -u ${SERVICE_NAME} -f"
-echo "  Restart Service   : sudo systemctl restart ${SERVICE_NAME}"
-echo "  Stop Service      : sudo systemctl stop ${SERVICE_NAME}"
+echo "  Main Service      : sudo systemctl status ${SERVICE_NAME}"
+echo "  Telegram Service  : sudo systemctl status asianet-outage-telegram"
+echo "  Live Alert Logs   : sudo journalctl -u ${SERVICE_NAME} -f"
+echo "  Live Telegram Logs: sudo journalctl -u asianet-outage-telegram -f"
+echo "  Restart Main      : sudo systemctl restart ${SERVICE_NAME}"
+echo "  Restart Telegram  : sudo systemctl restart asianet-outage-telegram"
 echo "========================================================================="

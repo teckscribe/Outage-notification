@@ -90,6 +90,17 @@ WHATSAPP_GROUPS = [
 # Database Path
 DB_PATH = DATA_DIR / "outage_alert.db"
 
+# --- Telegram Bot Configuration ---
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+raw_tg_users = os.getenv("TELEGRAM_ALLOWED_USERS", "").strip()
+TELEGRAM_ALLOWED_USERS = [
+    int(u.strip()) for u in raw_tg_users.split(",") if u.strip().isdigit()
+]
+TELEGRAM_DEFAULT_CHAT_ID = os.getenv("TELEGRAM_DEFAULT_CHAT_ID", "").strip()
+TELEGRAM_TEST_PHONE = os.getenv("TELEGRAM_TEST_PHONE", "").strip()
+TELEGRAM_WEB_URL = os.getenv("TELEGRAM_WEB_URL", f"http://127.0.0.1:{PORT}").strip()
+SYSTEMD_SERVICE_NAME = os.getenv("SYSTEMD_SERVICE_NAME", "asianet-outage-alert").strip()
+
 
 def get_adl_export_query(region: str | None = None) -> str:
     clean_region = (region or TARGET_REGION).replace("'", "''")

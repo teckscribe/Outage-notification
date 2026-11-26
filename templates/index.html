@@ -789,9 +789,17 @@
           body: JSON.stringify({ send_whatsapp: true, download_fresh: true })
         });
         const data = await res.json();
-        box.innerText = `Cycle Finished: ${data.status} | Breached Nodes: ${data.total_breaches || 0} | Dispatch: ${data.dispatch_status || 'OK'}`;
-        loadFiberNodePreview();
-        showToastNotification(`Fiber Node Complaint Check complete! Status: ${data.status}`, 'success');
+        if (data.status === 'COOLDOWN') {
+          box.innerText = `[COOLDOWN] ${data.message}`;
+          showToastNotification(`[COOLDOWN] ${data.message}`, 'warning');
+        } else if (data.status === 'BUSY') {
+          box.innerText = `[BUSY] ${data.message}`;
+          showToastNotification(`[BUSY] ${data.message}`, 'warning');
+        } else {
+          box.innerText = `Cycle Finished: ${data.status} | Breached Nodes: ${data.total_breaches || 0} | Dispatch: ${data.dispatch_status || 'OK'}`;
+          loadFiberNodePreview();
+          showToastNotification(`Fiber Node Complaint Check complete! Status: ${data.status}`, 'success');
+        }
       } catch (e) {
         box.innerText = 'Execution Error: ' + e.message;
         showToastNotification('Execution Error: ' + e.message, 'danger');
@@ -824,9 +832,17 @@
           body: JSON.stringify({ send_whatsapp: true, download_fresh: true })
         });
         const data = await res.json();
-        box.innerText = `Cycle Finished: ${data.status} | Active Outages: ${data.total_outages || 0} | Dispatch: ${data.dispatch_status || 'OK'}`;
-        loadCrmOutagePreview();
-        showToastNotification(`CRM pending Outages Report complete! Status: ${data.status}`, 'success');
+        if (data.status === 'COOLDOWN') {
+          box.innerText = `[COOLDOWN] ${data.message}`;
+          showToastNotification(`[COOLDOWN] ${data.message}`, 'warning');
+        } else if (data.status === 'BUSY') {
+          box.innerText = `[BUSY] ${data.message}`;
+          showToastNotification(`[BUSY] ${data.message}`, 'warning');
+        } else {
+          box.innerText = `Cycle Finished: ${data.status} | Active Outages: ${data.total_outages || 0} | Dispatch: ${data.dispatch_status || 'OK'}`;
+          loadCrmOutagePreview();
+          showToastNotification(`CRM pending Outages Report complete! Status: ${data.status}`, 'success');
+        }
       } catch (e) {
         box.innerText = 'Execution Error: ' + e.message;
         showToastNotification('Execution Error: ' + e.message, 'danger');
@@ -960,10 +976,32 @@
       }
     }
 
+    // Button Cooldown Timer Guard
+    function startButtonCooldown(btn, seconds = 60, defaultText = 'Run Now') {
+      if (!btn) return;
+      btn.disabled = true;
+      btn.style.opacity = '0.65';
+      btn.style.cursor = 'not-allowed';
+      let rem = seconds;
+      btn.innerText = `Wait ${rem}s`;
+      const timer = setInterval(() => {
+        rem--;
+        if (rem <= 0) {
+          clearInterval(timer);
+          btn.disabled = false;
+          btn.innerHTML = defaultText;
+          btn.style.opacity = '1';
+          btn.style.cursor = 'pointer';
+        } else {
+          btn.innerText = `Wait ${rem}s`;
+        }
+      }, 1000);
+    }
+
     // Schedule Operations
     async function runScheduleNowById(btn, id, reportType) {
       if (!btn) btn = document.getElementById(`btn-run-${id}`);
-      const origHtml = btn ? btn.innerHTML : 'Run Now';
+      const origHtml = 'Run Now';
       
       // 1. Immediate visual button feedback
       if (btn) {
@@ -997,13 +1035,21 @@
 
         if (data.status === 'OK' || data.status === 'CLEAN') {
           showToastNotification(`[SUCCESS] ${taskName} finished! Status: ${data.status} | Dispatch: ${data.dispatch_status || 'OK'}`, 'success');
+          // Enforce cooldown countdown on button to prevent spam
+          startButtonCooldown(btn, 60, origHtml);
+        } else if (data.status === 'COOLDOWN') {
+          showToastNotification(`[COOLDOWN] ${data.message}`, 'warning');
+          startButtonCooldown(btn, data.remaining_seconds || 30, origHtml);
+        } else if (data.status === 'BUSY') {
+          showToastNotification(`[BUSY] ${data.message}`, 'warning');
+          startButtonCooldown(btn, 15, origHtml);
         } else {
           showToastNotification(`[NOTICE] ${taskName} status: ${data.status} ${data.error ? '(' + data.error + ')' : ''}`, 'warning');
+          startButtonCooldown(btn, 20, origHtml);
         }
       } catch (e) {
         showToastNotification(`Execution Error: ${e.message}`, 'danger');
         await loadRoutingAndSchedules();
-      } finally {
         if (btn) {
           btn.disabled = false;
           btn.innerHTML = origHtml;

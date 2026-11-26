@@ -55,6 +55,28 @@ db_manager.init_db()
 _scheduler_task: Optional[asyncio.Task] = None
 _cycle_lock = asyncio.Lock()
 
+# Cooldown Tracker for Manual Runs (Prevents rapid-click spam)
+_last_manual_runs: Dict[str, float] = {
+    "fiber_node_alert": 0.0,
+    "crm_outage": 0.0,
+}
+MANUAL_RUN_COOLDOWN_SECONDS = 60
+
+
+def check_manual_cooldown(report_type: str) -> Optional[Dict[str, Any]]:
+    """Enforces cooldown between manual runs to prevent duplicate WhatsApp alerts."""
+    now = time.time()
+    last = _last_manual_runs.get(report_type, 0.0)
+    elapsed = now - last
+    if elapsed < MANUAL_RUN_COOLDOWN_SECONDS:
+        remaining = int(MANUAL_RUN_COOLDOWN_SECONDS - elapsed)
+        return {
+            "status": "COOLDOWN",
+            "message": f"Cooldown active. Please wait {remaining} second(s) before running this report again.",
+            "remaining_seconds": remaining,
+        }
+    return None
+
 
 async def background_scheduler_loop():
     print("[Scheduler] 24/7 Outage Alert Background Scheduler started.")
@@ -271,6 +293,18 @@ async def run_fiber_node_now(request: Request):
     send_wa = data.get("send_whatsapp", True)
     download_fresh = data.get("download_fresh", True)
 
+    # 1. Cooldown Check
+    cd = check_manual_cooldown("fiber_node_alert")
+    if cd:
+        return cd
+
+    # 2. Busy Check (Do not queue duplicate runs)
+    if _cycle_lock.locked():
+        return {
+            "status": "BUSY",
+            "message": "A cycle is already running in the background. Please wait for it to finish.",
+        }
+
     try:
         async with _cycle_lock:
             res = await asyncio.to_thread(
@@ -279,6 +313,7 @@ async def run_fiber_node_now(request: Request):
                 download_fresh=download_fresh,
                 send_whatsapp=send_wa,
             )
+            _last_manual_runs["fiber_node_alert"] = time.time()
             status_str = res.get("status", "OK")
             for s in db_manager.get_schedule_times():
                 if s.get("report_type") == "fiber_node_alert":
@@ -368,6 +403,18 @@ async def run_crm_outage_now(request: Request):
     send_wa = data.get("send_whatsapp", True)
     download_fresh = data.get("download_fresh", True)
 
+    # 1. Cooldown Check
+    cd = check_manual_cooldown("crm_outage")
+    if cd:
+        return cd
+
+    # 2. Busy Check (Do not queue duplicate runs)
+    if _cycle_lock.locked():
+        return {
+            "status": "BUSY",
+            "message": "A cycle is already running in the background. Please wait for it to finish.",
+        }
+
     try:
         async with _cycle_lock:
             res = await asyncio.to_thread(
@@ -376,6 +423,7 @@ async def run_crm_outage_now(request: Request):
                 download_fresh=download_fresh,
                 send_whatsapp=send_wa,
             )
+            _last_manual_runs["crm_outage"] = time.time()
             status_str = res.get("status", "OK")
             for s in db_manager.get_schedule_times():
                 if s.get("report_type") == "crm_outage":

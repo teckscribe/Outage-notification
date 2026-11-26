@@ -807,6 +807,34 @@ def flash_report_image(
     )
 
 
+_recent_sent_hashes: Dict[str, float] = {}
+MESSAGE_DEDUPLICATION_WINDOW_SECONDS = 90
+
+
+def is_duplicate_send(messages: List[str], recipients: List[str]) -> bool:
+    """
+    Checks if identical messages were dispatched to the exact same recipients within the cooldown window.
+    Prevents duplicate WhatsApp dispatching when users click Run Now multiple times.
+    """
+    import hashlib
+    combined = "|".join(sorted(recipients)) + "::" + "\n---\n".join(messages)
+    payload_hash = hashlib.md5(combined.encode("utf-8")).hexdigest()
+    now = time.time()
+
+    # Clean entries older than 300s
+    for h in list(_recent_sent_hashes.keys()):
+        if now - _recent_sent_hashes[h] > 300:
+            _recent_sent_hashes.pop(h, None)
+
+    if payload_hash in _recent_sent_hashes:
+        elapsed = now - _recent_sent_hashes[payload_hash]
+        if elapsed < MESSAGE_DEDUPLICATION_WINDOW_SECONDS:
+            return True
+
+    _recent_sent_hashes[payload_hash] = now
+    return False
+
+
 def send_whatsapp_text_messages(
     messages: List[str],
     target_recipients: Optional[List[str]] = None,
@@ -814,6 +842,7 @@ def send_whatsapp_text_messages(
     """
     Sends pure-text WhatsApp messages (no images attached) to recipient groups or phones.
     Used for Fiber Node Outage Alerts where text-only notification is required.
+    Includes duplicate dispatch suppression cooldown guard.
     """
     recipients = target_recipients or WHATSAPP_GROUPS
     if not recipients:
@@ -824,6 +853,11 @@ def send_whatsapp_text_messages(
     if not valid_msgs:
         print("[WhatsApp] No text messages to send.")
         return False
+
+    # Check duplicate send cooldown
+    if is_duplicate_send(valid_msgs, recipients):
+        print(f"[WhatsApp] [NOTICE] Duplicate message dispatch suppressed (same alert sent within {MESSAGE_DEDUPLICATION_WINDOW_SECONDS}s cooldown).")
+        return True
 
     # 1. First attempt fast dispatch via WhatsApp Bot on port 8300 if running
     if WHATSAPP_BOT_URL and is_bot_online(WHATSAPP_BOT_URL):
