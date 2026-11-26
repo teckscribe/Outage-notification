@@ -43,7 +43,7 @@ from crm_outage_engine import execute_crm_outages_cycle
 from fiber_node_engine import execute_fiber_node_alert_cycle
 from scheduler_utils import is_interval_due, is_time_within_window
 from whatsapp_auth_manager import cancel_login, get_whatsapp_status, logout_session, start_login_flow
-from whatsapp_sender import flash_report_image
+from whatsapp_sender import flash_report_image, send_whatsapp_text_messages
 
 # Initialize Central Logging & Database
 logger_setup.init_logging()
@@ -260,15 +260,15 @@ async def send_fiber_node_to_phone(payload: TestSendPayload):
             download_fresh=False,
             send_whatsapp=False,
         )
-        if FIBER_NODE_ALERT_IMAGE_PATH.exists():
+        msgs = res.get("alert_messages", [])
+        if msgs:
             success = await asyncio.to_thread(
-                flash_report_image,
-                [FIBER_NODE_ALERT_IMAGE_PATH],
+                send_whatsapp_text_messages,
+                msgs,
                 target_recipients=[target],
-                follow_up_texts=[res.get("alert_text", "")],
             )
-            return {"status": "OK" if success else "ERROR", "sent_to": target}
-        raise HTTPException(status_code=500, detail="Report image was not generated.")
+            return {"status": "OK" if success else "ERROR", "sent_to": target, "messages_sent": len(msgs)}
+        return {"status": "CLEAN", "message": "No Fiber Nodes exceed thresholds. No alert required.", "sent_to": target}
 
 
 @app.post("/api/fiber-node/thresholds")
@@ -321,15 +321,15 @@ async def send_crm_outage_to_phone(payload: TestSendPayload):
             download_fresh=False,
             send_whatsapp=False,
         )
-        if CRM_OUTAGE_ALERT_IMAGE_PATH.exists():
+        msgs = res.get("alert_messages", [])
+        if msgs:
             success = await asyncio.to_thread(
-                flash_report_image,
-                [CRM_OUTAGE_ALERT_IMAGE_PATH],
+                send_whatsapp_text_messages,
+                msgs,
                 target_recipients=[target],
-                follow_up_texts=[res.get("alert_text", "")],
             )
-            return {"status": "OK" if success else "ERROR", "sent_to": target}
-        raise HTTPException(status_code=500, detail="Outage report image was not generated.")
+            return {"status": "OK" if success else "ERROR", "sent_to": target, "messages_sent": len(msgs)}
+        return {"status": "CLEAN", "message": "No pending outages in CRM. No alert required.", "sent_to": target}
 
 
 # --- 3. Dispatch Rules Endpoints ---

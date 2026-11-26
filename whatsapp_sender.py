@@ -244,14 +244,18 @@ def send_via_whatsapp_web(
         if isinstance(image_input, (list, tuple)):
             file_paths = [str(Path(p).resolve()) for p in image_input if Path(p).exists()]
         else:
-            file_paths = [str(Path(image_input).resolve())] if Path(image_input).exists() else []
+            file_paths = [str(Path(image_input).resolve())] if (image_input and Path(image_input).exists()) else []
 
-        if not file_paths:
-            print(f"[WhatsApp Web] [!] No valid image files provided to send: {image_input}")
+        has_text = bool(follow_up_texts or (follow_up_text and follow_up_text.strip()))
+        if not file_paths and not has_text:
+            print(f"[WhatsApp Web] [!] No valid image files or text messages provided to send: {image_input}")
             return False
 
         print(f"\n[WhatsApp Web] Starting WhatsApp Web dispatcher for: {recipients}")
-        print(f"[WhatsApp Web] Images to send: {[Path(f).name for f in file_paths]}")
+        if file_paths:
+            print(f"[WhatsApp Web] Images to send: {[Path(f).name for f in file_paths]}")
+        else:
+            print("[WhatsApp Web] Text-only dispatch (no image attached)")
         print(f"[WhatsApp Web] Session storage: {session_dir}")
 
         delivered_recipients = []
@@ -477,109 +481,122 @@ def send_via_whatsapp_web(
 
                         time.sleep(1.0)
 
-                    # Send each image as a separate standalone PHOTO message (full chat-bubble width).
-                    # When per-image text is supplied, send it immediately after
-                    # its matching image before moving to the next report.
-                    photos_sent = 0
-                    for idx, single_image in enumerate(file_paths, 1):
-                        img_name = Path(single_image).name
-                        print(f"\n[WhatsApp Web] Sending photo {idx}/{len(file_paths)}: {img_name}...")
+                    if file_paths:
+                        # Send each image as a separate standalone PHOTO message (full chat-bubble width).
+                        photos_sent = 0
+                        for idx, single_image in enumerate(file_paths, 1):
+                            img_name = Path(single_image).name
+                            print(f"\n[WhatsApp Web] Sending photo {idx}/{len(file_paths)}: {img_name}...")
 
-                        # Wait for footer to be present before attaching
-                        page.wait_for_selector("footer", timeout=20000)
+                            # Wait for footer to be present before attaching
+                            page.wait_for_selector("footer", timeout=20000)
 
-                        # Clear any lingering draft text from chat composer so it never gets sent with the photo
-                        try:
-                            composer = page.locator("footer div[contenteditable='true'][role='textbox'], footer div[contenteditable='true']").last
-                            if composer.count() > 0 and composer.is_visible():
-                                existing_draft = (composer.inner_text() or "").strip()
-                                if existing_draft:
-                                    composer.evaluate("el => el.innerText = ''")
-                        except Exception:
-                            pass
-
-                        success_attach = attach_and_prepare_photo(page, single_image, img_name)
-                        if not success_attach:
-                            print(f"[WhatsApp Web] [!] Failed to attach '{img_name}'. Skipping to next photo...")
-                            continue
-
-                        print(f"[WhatsApp Web] Photo '{img_name}' loaded in preview. Waiting for send button...")
-                        time.sleep(2.0)
-
-                        # Click Send button in the preview overlay
-                        # Modern WhatsApp Web uses <div role="button" aria-label="Send 1 selected"> or aria-label*="Send"
-                        send_btn = page.locator(
-                            "div[role='button'][aria-label*='Send'], "
-                            "[role='button'][aria-label*='Send'], "
-                            "div[aria-label*='Send'], "
-                            "[aria-label*='Send'], "
-                            "span[data-icon='send'], "
-                            "button[aria-label='Send'], "
-                            "span[data-icon='send-refreshed']"
-                        ).first
-                        try:
-                            send_btn.wait_for(state="visible", timeout=8000)
-                        except Exception:
-                            pass
-
-                        clicked_send = False
-                        if send_btn.count() > 0 and send_btn.is_visible():
+                            # Clear any lingering draft text from chat composer so it never gets sent with the photo
                             try:
-                                send_btn.click(force=True)
-                                clicked_send = True
-                            except Exception as e_clk:
-                                print(f"[WhatsApp Web] Send button click error: {e_clk}")
+                                composer = page.locator("footer div[contenteditable='true'][role='textbox'], footer div[contenteditable='true']").last
+                                if composer.count() > 0 and composer.is_visible():
+                                    existing_draft = (composer.inner_text() or "").strip()
+                                    if existing_draft:
+                                        composer.evaluate("el => el.innerText = ''")
+                            except Exception:
+                                pass
 
-                        if not clicked_send:
-                            # Fallback: Enter key
-                            page.keyboard.press("Enter")
-                            time.sleep(1.0)
+                            success_attach = attach_and_prepare_photo(page, single_image, img_name)
+                            if not success_attach:
+                                print(f"[WhatsApp Web] [!] Failed to attach '{img_name}'. Skipping to next photo...")
+                                continue
+
+                            print(f"[WhatsApp Web] Photo '{img_name}' loaded in preview. Waiting for send button...")
+                            time.sleep(2.0)
+
+                            # Click Send button in the preview overlay
+                            send_btn = page.locator(
+                                "div[role='button'][aria-label*='Send'], "
+                                "[role='button'][aria-label*='Send'], "
+                                "div[aria-label*='Send'], "
+                                "[aria-label*='Send'], "
+                                "span[data-icon='send'], "
+                                "button[aria-label='Send'], "
+                                "span[data-icon='send-refreshed']"
+                            ).first
+                            try:
+                                send_btn.wait_for(state="visible", timeout=8000)
+                            except Exception:
+                                pass
+
+                            clicked_send = False
                             if send_btn.count() > 0 and send_btn.is_visible():
                                 try:
-                                    send_btn.evaluate("el => el.click()")
+                                    send_btn.click(force=True)
                                     clicked_send = True
-                                except Exception:
-                                    pass
+                                except Exception as e_clk:
+                                    print(f"[WhatsApp Web] Send button click error: {e_clk}")
 
-                        photos_sent += 1
+                            if not clicked_send:
+                                # Fallback: Enter key
+                                page.keyboard.press("Enter")
+                                time.sleep(1.0)
+                                if send_btn.count() > 0 and send_btn.is_visible():
+                                    try:
+                                        send_btn.evaluate("el => el.click()")
+                                        clicked_send = True
+                                    except Exception:
+                                        pass
 
-                        print(f"[WhatsApp Web] [OK] Sent photo '{img_name}' to: {target}. Waiting for upload confirmation...")
-                        time.sleep(2.5)
+                            photos_sent += 1
 
-                        # Wait for upload to complete
-                        for _ in range(45):
-                            has_clock = page.locator("span[data-icon='msg-time']").count() > 0
-                            has_progress = page.locator("div[role='progressbar'], button[aria-label='Cancel upload']").count() > 0
-                            if not has_clock and not has_progress:
-                                break
-                            time.sleep(1)
+                            print(f"[WhatsApp Web] [OK] Sent photo '{img_name}' to: {target}. Waiting for upload confirmation...")
+                            time.sleep(2.5)
 
-                        # Delivery buffer between consecutive images
-                        print(f"[WhatsApp Web] Upload confirmed for '{img_name}'. 5s delivery buffer...")
-                        time.sleep(5)
+                            # Wait for upload to complete
+                            for _ in range(45):
+                                has_clock = page.locator("span[data-icon='msg-time']").count() > 0
+                                has_progress = page.locator("div[role='progressbar'], button[aria-label='Cancel upload']").count() > 0
+                                if not has_clock and not has_progress:
+                                    break
+                                time.sleep(1)
 
-                        if follow_up_texts is not None:
-                            # Invariant: Follow-up text is ONLY permitted for Complaint report images
-                            if is_complaint_image_file(single_image):
-                                paired_text = str(follow_up_texts[idx - 1] if idx - 1 < len(follow_up_texts) else "").strip()
-                                if paired_text and send_follow_up_text(page, paired_text):
-                                    print(f"[WhatsApp Web] [OK] Sent follow-up text for '{img_name}' to: {target}.")
+                            # Delivery buffer between consecutive images
+                            print(f"[WhatsApp Web] Upload confirmed for '{img_name}'. 5s delivery buffer...")
+                            time.sleep(5)
+
+                            if follow_up_texts is not None:
+                                # Invariant: Follow-up text is ONLY permitted for Complaint report images
+                                if is_complaint_image_file(single_image):
+                                    paired_text = str(follow_up_texts[idx - 1] if idx - 1 < len(follow_up_texts) else "").strip()
+                                    if paired_text and send_follow_up_text(page, paired_text):
+                                        print(f"[WhatsApp Web] [OK] Sent follow-up text for '{img_name}' to: {target}.")
+                                else:
+                                    print(f"[WhatsApp Web] [Info] Skipping follow-up text for non-complaint image '{img_name}'.")
+
+                        if not photos_sent:
+                            print(f"[WhatsApp Web] [!] No report image could be sent to: {target}.")
+                            continue
+
+                        if follow_up_texts is None and follow_up_text:
+                            # Invariant: Combined follow-up text is ONLY permitted if all sent images are Complaint reports
+                            if all(is_complaint_image_file(p) for p in file_paths):
+                                if send_follow_up_text(page, follow_up_text):
+                                    print(f"[WhatsApp Web] [OK] Sent pending follow-up text to: {target}.")
                             else:
-                                print(f"[WhatsApp Web] [Info] Skipping follow-up text for non-complaint image '{img_name}'.")
+                                print(f"[WhatsApp Web] [Info] Suppressing follow-up text because dispatch contains non-complaint images.")
 
-                    if not photos_sent:
-                        print(f"[WhatsApp Web] [!] No report image could be sent to: {target}.")
-                        continue
+                        print(f"[WhatsApp Web] [SUCCESS] All {photos_sent} standalone report(s) delivered to: {target}!")
+                    else:
+                        # Pure text message dispatch (no image attached)
+                        text_list = follow_up_texts if follow_up_texts else ([follow_up_text] if (follow_up_text and follow_up_text.strip()) else [])
+                        texts_sent = 0
+                        for msg in text_list:
+                            clean_m = str(msg or "").strip()
+                            if clean_m:
+                                if send_follow_up_text(page, clean_m):
+                                    texts_sent += 1
+                                    time.sleep(1.5)
 
-                    if follow_up_texts is None and follow_up_text:
-                        # Invariant: Combined follow-up text is ONLY permitted if all sent images are Complaint reports
-                        if all(is_complaint_image_file(p) for p in file_paths):
-                            if send_follow_up_text(page, follow_up_text):
-                                print(f"[WhatsApp Web] [OK] Sent pending follow-up text to: {target}.")
-                        else:
-                            print(f"[WhatsApp Web] [Info] Suppressing follow-up text because dispatch contains non-complaint images.")
-
-                    print(f"[WhatsApp Web] [SUCCESS] All {photos_sent} standalone report(s) delivered to: {target}!")
+                        if not texts_sent:
+                            print(f"[WhatsApp Web] [!] Could not send text message(s) to: {target}.")
+                            continue
+                        print(f"[WhatsApp Web] [SUCCESS] All {texts_sent} text alert(s) delivered to: {target}!")
                     delivered_recipients.append(target)
                     try:
                         page.screenshot(path=str((DATA_DIR.parent / "output" / "whatsapp_after_send.png").resolve()))
@@ -644,6 +661,37 @@ def send_via_whatsapp_bot(
     for target in recipients:
         try:
             norm_phone = normalize_recipient(target)
+            if not file_paths:
+                # Pure text message dispatch via bot
+                text_list = follow_up_texts if follow_up_texts else ([follow_up_text] if (follow_up_text and follow_up_text.strip()) else [])
+                target_sent = False
+                for msg in text_list:
+                    clean_m = str(msg or "").strip()
+                    if not clean_m:
+                        continue
+                    for ep in ["/api/v1/whatsapp/notify", "/send-message", "/sendMessage", "/send"]:
+                        try:
+                            url = f"{WHATSAPP_BOT_URL.rstrip('/')}{ep}"
+                            payload = {
+                                "apikey": WHATSAPP_BOT_TOKEN or "asianet",
+                                "phone": norm_phone,
+                                "recipient": target,
+                                "chatId": target,
+                                "message": clean_m,
+                                "text": clean_m,
+                                "wait_for_delivery": True,
+                            }
+                            res = requests.post(url, json=payload, headers=headers, timeout=20)
+                            if res.status_code in (200, 201, 202):
+                                target_sent = True
+                                print(f"[WhatsApp Bot] [OK] Sent text alert to {target} via {ep}")
+                                break
+                        except Exception:
+                            pass
+                if target_sent:
+                    delivered_count += 1
+                continue
+
             for idx, img_path in enumerate(file_paths):
                 path_obj = Path(img_path)
                 if not path_obj.exists():
@@ -756,4 +804,44 @@ def flash_report_image(
         recipients,
         follow_up_text=follow_up_text,
         follow_up_texts=follow_up_texts,
+    )
+
+
+def send_whatsapp_text_messages(
+    messages: List[str],
+    target_recipients: Optional[List[str]] = None,
+) -> bool:
+    """
+    Sends pure-text WhatsApp messages (no images attached) to recipient groups or phones.
+    Used for Fiber Node Outage Alerts where text-only notification is required.
+    """
+    recipients = target_recipients or WHATSAPP_GROUPS
+    if not recipients:
+        print("[WhatsApp] No recipients specified. Skipping send.")
+        return False
+
+    valid_msgs = [str(m).strip() for m in messages if str(m or "").strip()]
+    if not valid_msgs:
+        print("[WhatsApp] No text messages to send.")
+        return False
+
+    # 1. First attempt fast dispatch via WhatsApp Bot on port 8300 if running
+    if WHATSAPP_BOT_URL and is_bot_online(WHATSAPP_BOT_URL):
+        try:
+            if send_via_whatsapp_bot(
+                [],
+                recipients,
+                follow_up_texts=valid_msgs,
+            ):
+                print("[WhatsApp] [SUCCESS] All text alerts delivered via WhatsApp Bot.")
+                return True
+        except Exception as e_bot:
+            print(f"[WhatsApp] WhatsApp Bot error: {e_bot}. Falling back to WhatsApp Web...")
+
+    # 2. Resilient fallback: Playwright WhatsApp Web text session
+    print("[WhatsApp] Proceeding with Playwright WhatsApp Web text session...")
+    return send_via_whatsapp_web(
+        [],
+        recipients,
+        follow_up_texts=valid_msgs,
     )

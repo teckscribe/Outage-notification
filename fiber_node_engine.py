@@ -36,7 +36,7 @@ from config import (
     TARGET_REGION,
 )
 from crm_downloader import download_pending_tickets, get_latest_local_tickets
-from whatsapp_sender import flash_report_image
+from whatsapp_sender import flash_report_image, send_whatsapp_text_messages
 
 
 def clean_center_name(raw_val: Any) -> str:
@@ -167,56 +167,73 @@ def analyze_fiber_node_complaints(
     }
 
 
+def build_fiber_node_service_message(
+    service_name: str,
+    threshold: int,
+    grouped_centers: List[Tuple[str, List[Dict[str, Any]]]],
+) -> Optional[str]:
+    """
+    Builds the exact customer message format for a single service (ADL or ADTv).
+    Returns None if there are no pending breached tickets (no alert required).
+    """
+    if not grouped_centers:
+        return None
+
+    lines = [f"*🛑 {service_name} Pending Tickets - Nodes with >= {threshold} Tickets*", ""]
+
+    for idx, (center, nodes) in enumerate(grouped_centers):
+        lines.append(f"📍 *{center}*")
+        for n in nodes:
+            lines.append(f"   • `{n['node']}` : *{n['count']} tickets*")
+        if idx < len(grouped_centers) - 1:
+            lines.append("")
+
+    return "\n".join(lines)
+
+
+def get_fiber_node_whatsapp_messages(
+    analysis: Dict[str, Any],
+    adl_thresh: int = 3,
+    adtv_thresh: int = 5,
+) -> List[str]:
+    """
+    Returns separate messages for ADL and ADTv:
+    - ADL message (only if ADL has breached nodes)
+    - ADTv message (only if ADTv has breached nodes)
+    If a service has no pending tickets, no alert is generated for that service.
+    """
+    messages: List[str] = []
+
+    # 1. ADL message
+    adl_grouped = analysis.get("adl_grouped_centers", [])
+    adl_msg = build_fiber_node_service_message("ADL", adl_thresh, adl_grouped)
+    if adl_msg:
+        messages.append(adl_msg)
+
+    # 2. ADTv message
+    adtv_grouped = analysis.get("adtv_grouped_centers", [])
+    adtv_msg = build_fiber_node_service_message("ADTv", adtv_thresh, adtv_grouped)
+    if adtv_msg:
+        messages.append(adtv_msg)
+
+    return messages
+
+
 def format_fiber_node_whatsapp_message(
     analysis: Dict[str, Any],
     region_name: str = DEFAULT_REGION_NAME,
     adl_thresh: int = 3,
     adtv_thresh: int = 5,
 ) -> str:
-    """Builds an actionable WhatsApp text alert grouped by Center."""
-    now_str = datetime.now().strftime("%d-%b-%Y %I:%M %p")
-    total_breaches = analysis["total_breached_nodes"]
-
-    lines = [
-        "🚨 *ASIANET FIBER NODE OUTAGE ALERT* 🚨",
-        f"📍 *Region:* {region_name} | ⏰ *Time:* {now_str}",
-        f"⚙️ *Alert Thresholds:* ADL >= {adl_thresh} | ACS >= {adtv_thresh} tickets",
-        "────────────────────────────",
-    ]
-
-    if total_breaches == 0:
-        lines.append("✅ *STATUS: ALL FIBER NODES NORMAL*")
-        lines.append(f"No Fiber Nodes exceed thresholds (ADL >= {adl_thresh}, ACS >= {adtv_thresh}).")
-        lines.append(f"Total Pending Tickets Monitored: ADL: {analysis['total_adl_tickets']} | ACS: {analysis['total_adtv_tickets']}")
-        return "\n".join(lines)
-
-    lines.append(f"⚠️ *OUTAGE ALERT:* {total_breaches} Fiber Node(s) exceeding complaint threshold!\n")
-
-    # ADL
-    adl_grouped = analysis.get("adl_grouped_centers", [])
-    if adl_grouped:
-        total_adl = analysis["total_adl_nodes"]
-        lines.append(f"🔴 *ADL BROADBAND ({total_adl} Nodes >= {adl_thresh} Nos):*")
-        for center, nodes in adl_grouped:
-            lines.append(f"📍 *{center}*")
-            for n in nodes:
-                lines.append(f"   • `{n['node']}` : *{n['count']} tickets*")
-        lines.append("")
-
-    # ACS (ADTv)
-    adtv_grouped = analysis.get("adtv_grouped_centers", [])
-    if adtv_grouped:
-        total_adtv = analysis["total_adtv_nodes"]
-        lines.append(f"🔵 *ACS DIGITAL TV ({total_adtv} Nodes >= {adtv_thresh} Nos):*")
-        for center, nodes in adtv_grouped:
-            lines.append(f"📍 *{center}*")
-            for n in nodes:
-                lines.append(f"   • `{n['node']}` : *{n['count']} tickets*")
-        lines.append("")
-
-    lines.append("────────────────────────────")
-    lines.append("🤖 _Automated Outage Notification System_")
-    return "\n".join(lines)
+    """Builds the combined preview text for UI display."""
+    msgs = get_fiber_node_whatsapp_messages(
+        analysis,
+        adl_thresh=adl_thresh,
+        adtv_thresh=adtv_thresh,
+    )
+    if not msgs:
+        return "All Nodes Normal (No pending tickets exceeding thresholds)."
+    return "\n\n────────────────────────────\n\n".join(msgs)
 
 
 def build_node_table_html(
@@ -490,7 +507,12 @@ def execute_fiber_node_alert_cycle(
         adtv_thresh=adtv_t,
     )
 
-    # 5. Format WhatsApp text
+    # 5. Format separate WhatsApp text messages (exact format requested, no image)
+    alert_messages = get_fiber_node_whatsapp_messages(
+        analysis,
+        adl_thresh=adl_t,
+        adtv_thresh=adtv_t,
+    )
     alert_text = format_fiber_node_whatsapp_message(
         analysis,
         region_name=reg_name,
@@ -498,7 +520,7 @@ def execute_fiber_node_alert_cycle(
         adtv_thresh=adtv_t,
     )
 
-    # 6. Dispatch to WhatsApp if enabled
+    # 6. Dispatch to WhatsApp if enabled (TEXT ONLY, NO IMAGE as requested)
     dispatch_status = "SKIPPED"
     if send_whatsapp:
         rules = db_manager.get_dispatch_rules(region_id, report_type="fiber_node_alert")
@@ -511,17 +533,13 @@ def execute_fiber_node_alert_cycle(
                     all_targets.append(clean_t)
 
         if all_targets:
-            # If total_breaches == 0, we can either skip sending to prevent noise,
-            # or send only when breaches exist. Here we only dispatch when >= 1 breach exists,
-            # or if test mode is requested.
-            if total_breaches > 0:
-                print(f"  [+] Dispatched alert to {len(all_targets)} recipient(s)...")
-                flash_report_image(
-                    [img_path],
+            if alert_messages:
+                print(f"  [+] Dispatched {len(alert_messages)} separate text alert(s) to {len(all_targets)} recipient(s) (no image sent)...")
+                send_whatsapp_text_messages(
+                    alert_messages,
                     target_recipients=all_targets,
-                    follow_up_texts=[alert_text],
                 )
-                dispatch_status = f"SENT to {len(all_targets)} recipient(s)"
+                dispatch_status = f"SENT {len(alert_messages)} text message(s) to {len(all_targets)} recipient(s)"
             else:
                 dispatch_status = "CLEAN (No nodes breached; alert suppressed)"
                 print("  [+] No Fiber Nodes breached threshold. Alert dispatch suppressed.")
@@ -538,4 +556,5 @@ def execute_fiber_node_alert_cycle(
         "dispatch_status": dispatch_status,
         "image_path": str(img_path),
         "alert_text": alert_text,
+        "alert_messages": alert_messages,
     }

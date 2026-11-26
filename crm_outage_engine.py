@@ -35,7 +35,7 @@ from config import (
     TARGET_REGION,
 )
 from crm_downloader import download_pending_outages, get_latest_local_outages
-from whatsapp_sender import flash_report_image
+from whatsapp_sender import flash_report_image, send_whatsapp_text_messages
 
 
 def clean_center_name(raw_val: Any) -> str:
@@ -144,38 +144,68 @@ def analyze_crm_outages(
     }
 
 
+def build_crm_outage_service_message(
+    service_name: str,
+    outages: List[Dict[str, Any]],
+) -> Optional[str]:
+    """
+    Builds the exact customer message format for a single service (ADL or ADTv).
+    Format:
+    *🛑 {service_name} Outage Pending*
+
+    *{Center}* - Outage ID *{Outage ID}* - Login Time *{Login Time}*
+
+    Returns None if there are no pending outages (no alert required).
+    """
+    if not outages:
+        return None
+
+    lines = [f"*🛑 {service_name} Outage Pending*", ""]
+
+    for o in outages:
+        center = o.get("center", "-")
+        oid = o.get("outage_id", "-")
+        ltime = o.get("login_time", "-")
+        lines.append(f"*{center}* - Outage ID *{oid}* - Login Time *{ltime}*")
+
+    return "\n".join(lines)
+
+
+def get_crm_outage_whatsapp_messages(
+    analysis: Dict[str, Any],
+) -> List[str]:
+    """
+    Returns separate messages for ADL and ADTv:
+    - ADL message (only if ADL has pending outages)
+    - ADTv message (only if ADTv has pending outages)
+    If a service has no pending outages, no alert is generated for that service.
+    """
+    messages: List[str] = []
+
+    # 1. ADL Outage message
+    adl_outages = analysis.get("adl_outages", [])
+    adl_msg = build_crm_outage_service_message("ADL", adl_outages)
+    if adl_msg:
+        messages.append(adl_msg)
+
+    # 2. ADTv Outage message
+    adtv_outages = analysis.get("adtv_outages", [])
+    adtv_msg = build_crm_outage_service_message("ADTv", adtv_outages)
+    if adtv_msg:
+        messages.append(adtv_msg)
+
+    return messages
+
+
 def format_crm_outages_whatsapp_message(
     analysis: Dict[str, Any],
     region_name: str = DEFAULT_REGION_NAME,
 ) -> str:
-    """Builds a structured WhatsApp text notification for CRM pending outages."""
-    now_str = datetime.now().strftime("%d-%b-%Y %I:%M %p")
-    total_outages = analysis["total_outages"]
-
-    lines = [
-        "⚡ *ASIANET PENDING OUTAGES REPORT* ⚡",
-        f"📍 *Region:* {region_name} | ⏰ *Time:* {now_str}",
-        "────────────────────────────",
-    ]
-
-    if total_outages == 0:
-        lines.append("✅ *STATUS: NO PENDING OUTAGES IN CRM*")
-        lines.append("No active or pending outages reported in CRM.")
-        return "\n".join(lines)
-
-    lines.append(f"⚠️ *TOTAL PENDING OUTAGES:* {total_outages}\n")
-
-    grouped = analysis.get("grouped_centers", [])
-    for center, outages in grouped:
-        lines.append(f"📍 *{center}*")
-        for o in outages:
-            div_tag = f"[{o['division']}]"
-            lines.append(f"   • {div_tag} *Outage #{o['outage_id']}* | Logged: {o['login_time']}")
-        lines.append("")
-
-    lines.append("────────────────────────────")
-    lines.append("🤖 _Automated 4-Hour CRM Outages Dispatcher_")
-    return "\n".join(lines)
+    """Builds the combined preview text for UI display."""
+    msgs = get_crm_outage_whatsapp_messages(analysis)
+    if not msgs:
+        return "All Normal (No pending outages in CRM)."
+    return "\n\n────────────────────────────\n\n".join(msgs)
 
 
 def build_outage_table_html(
@@ -435,10 +465,11 @@ def execute_crm_outages_cycle(
     # 4. Render High-DPI Retina Card
     img_path = render_crm_outages_report_image(analysis, region_name=reg_name)
 
-    # 5. Format WhatsApp text
+    # 5. Format separate WhatsApp text messages (exact format requested, no image)
+    outage_messages = get_crm_outage_whatsapp_messages(analysis)
     outage_text = format_crm_outages_whatsapp_message(analysis, region_name=reg_name)
 
-    # 6. Dispatch to WhatsApp if enabled
+    # 6. Dispatch to WhatsApp if enabled (TEXT ONLY, NO IMAGE as requested)
     dispatch_status = "SKIPPED"
     if send_whatsapp:
         rules = db_manager.get_dispatch_rules(region_id, report_type="crm_outage")
@@ -451,13 +482,16 @@ def execute_crm_outages_cycle(
                     all_targets.append(clean_t)
 
         if all_targets:
-            print(f"  [+] Dispatched outage report to {len(all_targets)} recipient(s)...")
-            flash_report_image(
-                [img_path],
-                target_recipients=all_targets,
-                follow_up_texts=[outage_text],
-            )
-            dispatch_status = f"SENT to {len(all_targets)} recipient(s)"
+            if outage_messages:
+                print(f"  [+] Dispatched {len(outage_messages)} separate outage alert(s) to {len(all_targets)} recipient(s) (no image sent)...")
+                send_whatsapp_text_messages(
+                    outage_messages,
+                    target_recipients=all_targets,
+                )
+                dispatch_status = f"SENT {len(outage_messages)} text message(s) to {len(all_targets)} recipient(s)"
+            else:
+                dispatch_status = "CLEAN (No pending outages; alert suppressed)"
+                print("  [+] No pending outages in CRM. Alert dispatch suppressed.")
         else:
             dispatch_status = "NO_TARGETS (No enabled dispatch rules for crm_outage)"
             print("  [!] Notice: No target recipients configured in dispatch rules.")
@@ -471,4 +505,5 @@ def execute_crm_outages_cycle(
         "dispatch_status": dispatch_status,
         "image_path": str(img_path),
         "alert_text": outage_text,
+        "alert_messages": outage_messages,
     }
