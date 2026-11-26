@@ -312,6 +312,20 @@
       padding: 1.5rem;
       box-shadow: var(--shadow-lg);
     }
+
+    /* Animation & Feedback */
+    @keyframes spin {
+      0% { transform: rotate(0deg); }
+      100% { transform: rotate(360deg); }
+    }
+    .spin {
+      display: inline-block;
+      animation: spin 0.9s linear infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
   </style>
 </head>
 <body>
@@ -766,7 +780,8 @@
     // Fiber Node Execution
     async function runFiberNodeCycleNow() {
       const box = document.getElementById('fn-status-box');
-      box.innerText = 'Executing Fiber Node Complaint Check... Please wait...';
+      box.innerHTML = '<span class="spin">&#9696;</span> Executing Fiber Node Complaint Check... Connecting to CRM, downloading &amp; processing...';
+      showToastNotification('Starting Fiber Node Complaint Check... Please wait (~20-40s)...', 'info');
       try {
         const res = await fetch('/api/fiber-node/run-now', {
           method: 'POST',
@@ -774,10 +789,12 @@
           body: JSON.stringify({ send_whatsapp: true, download_fresh: true })
         });
         const data = await res.json();
-        box.innerText = `Cycle Finished: ${data.status} | Breached Nodes: ${data.total_breaches} | Dispatch: ${data.dispatch_status}`;
+        box.innerText = `Cycle Finished: ${data.status} | Breached Nodes: ${data.total_breaches || 0} | Dispatch: ${data.dispatch_status || 'OK'}`;
         loadFiberNodePreview();
+        showToastNotification(`Fiber Node Complaint Check complete! Status: ${data.status}`, 'success');
       } catch (e) {
         box.innerText = 'Execution Error: ' + e.message;
+        showToastNotification('Execution Error: ' + e.message, 'danger');
       }
     }
 
@@ -798,7 +815,8 @@
     // CRM Outages Execution
     async function runCrmOutagesCycleNow() {
       const box = document.getElementById('outage-status-box');
-      box.innerText = 'Executing CRM pending Outages Report... Please wait...';
+      box.innerHTML = '<span class="spin">&#9696;</span> Executing CRM pending Outages Report... Connecting to CRM, downloading &amp; processing...';
+      showToastNotification('Starting CRM pending Outages Report... Please wait (~20-40s)...', 'info');
       try {
         const res = await fetch('/api/crm-outage/run-now', {
           method: 'POST',
@@ -806,10 +824,12 @@
           body: JSON.stringify({ send_whatsapp: true, download_fresh: true })
         });
         const data = await res.json();
-        box.innerText = `Cycle Finished: ${data.status} | Active Outages: ${data.total_outages} | Dispatch: ${data.dispatch_status}`;
+        box.innerText = `Cycle Finished: ${data.status} | Active Outages: ${data.total_outages || 0} | Dispatch: ${data.dispatch_status || 'OK'}`;
         loadCrmOutagePreview();
+        showToastNotification(`CRM pending Outages Report complete! Status: ${data.status}`, 'success');
       } catch (e) {
         box.innerText = 'Execution Error: ' + e.message;
+        showToastNotification('Execution Error: ' + e.message, 'danger');
       }
     }
 
@@ -857,7 +877,7 @@
           <td style="max-width: 250px; font-size: 0.8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${s.last_status || ''}">${s.last_status || '-'}</td>
           <td>
             <div style="display: flex; gap: 0.35rem;">
-              <button class="btn btn-primary btn-sm" onclick="runScheduleNowById(${s.id}, '${s.report_type}')">Run Now</button>
+              <button class="btn btn-primary btn-sm btn-run-now" id="btn-run-${s.id}" onclick="runScheduleNowById(this, ${s.id}, '${s.report_type}')">Run Now</button>
               <button class="btn btn-secondary btn-sm" onclick="openEditScheduleModalById(${s.id})">Edit</button>
               <button class="btn btn-secondary btn-sm" onclick="toggleSchedule(${s.id})">${s.is_enabled ? 'Pause' : 'Enable'}</button>
               <button class="btn btn-danger btn-sm" onclick="deleteSchedule(${s.id})">Delete</button>
@@ -889,8 +909,80 @@
       `).join('');
     }
 
+    // Toast Notification System
+    function showToastNotification(message, type = 'info') {
+      let toast = document.getElementById('global-toast');
+      if (!toast) {
+        toast = document.createElement('div');
+        toast.id = 'global-toast';
+        toast.style.cssText = `
+          position: fixed;
+          top: 24px;
+          right: 24px;
+          z-index: 99999;
+          min-width: 320px;
+          max-width: 520px;
+          padding: 1rem 1.25rem;
+          border-radius: 8px;
+          font-size: 0.9rem;
+          font-weight: 600;
+          box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+          transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+          display: flex;
+          align-items: center;
+          gap: 0.85rem;
+        `;
+        document.body.appendChild(toast);
+      }
+      
+      const themes = {
+        info: { bg: '#1e293b', border: '#3b82f6', text: '#93c5fd', icon: '⏳' },
+        success: { bg: '#064e3b', border: '#10b981', text: '#a7f3d0', icon: '✅' },
+        warning: { bg: '#78350f', border: '#f59e0b', text: '#fde68a', icon: '⚠️' },
+        danger: { bg: '#7f1d1d', border: '#ef4444', text: '#fca5a5', icon: '❌' },
+      };
+      const theme = themes[type] || themes.info;
+      toast.style.background = theme.bg;
+      toast.style.border = `1px solid ${theme.border}`;
+      toast.style.color = theme.text;
+      toast.innerHTML = `<span style="font-size: 1.25rem;">${theme.icon}</span> <div style="flex: 1; color: #fff; line-height: 1.4;">${message}</div>`;
+      toast.style.display = 'flex';
+      toast.style.opacity = '1';
+      toast.style.transform = 'translateY(0)';
+
+      if (type !== 'info') {
+        clearTimeout(window._toastTimeout);
+        window._toastTimeout = setTimeout(() => {
+          toast.style.opacity = '0';
+          toast.style.transform = 'translateY(-10px)';
+          setTimeout(() => { toast.style.display = 'none'; }, 300);
+        }, 6000);
+      }
+    }
+
     // Schedule Operations
-    async function runScheduleNowById(id, reportType) {
+    async function runScheduleNowById(btn, id, reportType) {
+      if (!btn) btn = document.getElementById(`btn-run-${id}`);
+      const origHtml = btn ? btn.innerHTML : 'Run Now';
+      
+      // 1. Immediate visual button feedback
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = `<span class="spin">&#9696;</span> Running...`;
+        btn.style.opacity = '0.75';
+        btn.style.cursor = 'not-allowed';
+      }
+
+      // 2. Immediate visual row status feedback
+      const row = btn ? btn.closest('tr') : null;
+      const statusCell = row ? row.cells[7] : null;
+      if (statusCell) {
+        statusCell.innerHTML = `<span class="badge badge-warning" style="animation: pulse 1.2s infinite;">⏳ Executing cycle...</span>`;
+      }
+
+      const taskName = (reportType === 'fiber_node_alert') ? 'Fiber Node Complaint Check' : 'CRM pending Outages Report';
+      showToastNotification(`Executing ${taskName}... Connecting to CRM, downloading fresh data & dispatching. Please wait (~20-40s)...`, 'info');
+
       const url = (reportType === 'fiber_node_alert') ? '/api/fiber-node/run-now' : '/api/crm-outage/run-now';
       try {
         const res = await fetch(url, {
@@ -902,9 +994,22 @@
         await loadRoutingAndSchedules();
         loadFiberNodePreview();
         loadCrmOutagePreview();
-        alert(`Executed successfully! Status: ${data.status}`);
+
+        if (data.status === 'OK' || data.status === 'CLEAN') {
+          showToastNotification(`[SUCCESS] ${taskName} finished! Status: ${data.status} | Dispatch: ${data.dispatch_status || 'OK'}`, 'success');
+        } else {
+          showToastNotification(`[NOTICE] ${taskName} status: ${data.status} ${data.error ? '(' + data.error + ')' : ''}`, 'warning');
+        }
       } catch (e) {
-        alert('Execution Error: ' + e.message);
+        showToastNotification(`Execution Error: ${e.message}`, 'danger');
+        await loadRoutingAndSchedules();
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = origHtml;
+          btn.style.opacity = '1';
+          btn.style.cursor = 'pointer';
+        }
       }
     }
 

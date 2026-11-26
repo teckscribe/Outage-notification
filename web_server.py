@@ -271,18 +271,26 @@ async def run_fiber_node_now(request: Request):
     send_wa = data.get("send_whatsapp", True)
     download_fresh = data.get("download_fresh", True)
 
-    async with _cycle_lock:
-        res = await asyncio.to_thread(
-            execute_fiber_node_alert_cycle,
-            region_id=DEFAULT_REGION_ID,
-            download_fresh=download_fresh,
-            send_whatsapp=send_wa,
-        )
-        status_str = res.get("status", "OK")
+    try:
+        async with _cycle_lock:
+            res = await asyncio.to_thread(
+                execute_fiber_node_alert_cycle,
+                region_id=DEFAULT_REGION_ID,
+                download_fresh=download_fresh,
+                send_whatsapp=send_wa,
+            )
+            status_str = res.get("status", "OK")
+            for s in db_manager.get_schedule_times():
+                if s.get("report_type") == "fiber_node_alert":
+                    db_manager.update_schedule_last_run(s["id"], status=status_str)
+        return res
+    except Exception as e:
+        err_msg = str(e)
+        print(f"[Run Now Error] Fiber Node: {err_msg}")
         for s in db_manager.get_schedule_times():
             if s.get("report_type") == "fiber_node_alert":
-                db_manager.update_schedule_last_run(s["id"], status=status_str)
-    return res
+                db_manager.update_schedule_last_run(s["id"], status=f"ERROR: {err_msg}")
+        return {"status": "ERROR", "error": err_msg}
 
 
 @app.post("/api/fiber-node/send-to-phone")
@@ -360,18 +368,26 @@ async def run_crm_outage_now(request: Request):
     send_wa = data.get("send_whatsapp", True)
     download_fresh = data.get("download_fresh", True)
 
-    async with _cycle_lock:
-        res = await asyncio.to_thread(
-            execute_crm_outages_cycle,
-            region_id=DEFAULT_REGION_ID,
-            download_fresh=download_fresh,
-            send_whatsapp=send_wa,
-        )
-        status_str = res.get("status", "OK")
+    try:
+        async with _cycle_lock:
+            res = await asyncio.to_thread(
+                execute_crm_outages_cycle,
+                region_id=DEFAULT_REGION_ID,
+                download_fresh=download_fresh,
+                send_whatsapp=send_wa,
+            )
+            status_str = res.get("status", "OK")
+            for s in db_manager.get_schedule_times():
+                if s.get("report_type") == "crm_outage":
+                    db_manager.update_schedule_last_run(s["id"], status=status_str)
+        return res
+    except Exception as e:
+        err_msg = str(e)
+        print(f"[Run Now Error] CRM Outage: {err_msg}")
         for s in db_manager.get_schedule_times():
             if s.get("report_type") == "crm_outage":
-                db_manager.update_schedule_last_run(s["id"], status=status_str)
-    return res
+                db_manager.update_schedule_last_run(s["id"], status=f"ERROR: {err_msg}")
+        return {"status": "ERROR", "error": err_msg}
 
 
 @app.post("/api/crm-outage/send-to-phone")
