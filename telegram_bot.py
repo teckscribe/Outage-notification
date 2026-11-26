@@ -235,10 +235,16 @@ def get_service_status() -> Dict[str, Any]:
 
     if sys.platform != "win32":
         code, out, _ = run_shell_command(["systemctl", "is-active", _service_unit_name()])
+        if code != 0 or out.strip().lower() != "active":
+            _, out_sudo, _ = run_shell_command(["sudo", "-n", "systemctl", "is-active", _service_unit_name()])
+            if out_sudo:
+                out = out_sudo
         systemd_state = out.strip().lower()
         is_active = (systemd_state == "active")
 
         _, out_status, _ = run_shell_command(["systemctl", "status", _service_unit_name()])
+        if not out_status:
+            _, out_status, _ = run_shell_command(["sudo", "-n", "systemctl", "status", _service_unit_name()])
         systemd_output = out_status
     else:
         try:
@@ -265,6 +271,12 @@ def get_service_status() -> Dict[str, Any]:
     except Exception:
         web_connected = False
 
+    # If web server on port 8301 is responsive, mark active even if systemctl check was ambiguous
+    if web_connected:
+        is_active = True
+        if systemd_state in ("", "unknown"):
+            systemd_state = "active"
+
     return {
         "is_active": is_active,
         "systemd_state": systemd_state,
@@ -285,6 +297,9 @@ def _exec_service_command(action: str) -> Tuple[bool, str]:
     if code != 0:
         code, out, err = run_shell_command(["systemctl", action, unit_name])
     if code != 0:
+        err_lower = (err or out or "").lower()
+        if "password" in err_lower or "authentication" in err_lower:
+            return False, f"Permission Denied: Sudo password required. Please run 'sudo ./setup_ubuntu.sh' on the server once to apply the sudoers rule."
         return False, f"Failed to {action} service '{unit_name}'. Error: {err or out or 'Check systemctl permissions.'}"
 
     deadline = time.monotonic() + 15
