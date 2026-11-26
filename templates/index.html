@@ -717,10 +717,14 @@
     }
 
     // Routing & Schedules
+    window._allSchedules = [];
+    window._allRules = [];
+
     async function loadRoutingAndSchedules() {
       // Load Schedules
       const resSched = await fetch('/api/schedules');
       const schedules = await resSched.json();
+      window._allSchedules = schedules;
       const tbodySched = document.querySelector('#table-schedules tbody');
       tbodySched.innerHTML = schedules.map(s => {
         const st = s.start_time || '00:00';
@@ -742,7 +746,7 @@
           <td style="max-width: 250px; font-size: 0.8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${s.last_status || ''}">${s.last_status || '-'}</td>
           <td>
             <div style="display: flex; gap: 0.35rem;">
-              <button class="btn btn-secondary btn-sm" onclick='openEditScheduleModal(${JSON.stringify(s)})'>Edit</button>
+              <button class="btn btn-secondary btn-sm" onclick="openEditScheduleModalById(${s.id})">Edit</button>
               <button class="btn btn-secondary btn-sm" onclick="toggleSchedule(${s.id})">${s.is_enabled ? 'Pause' : 'Enable'}</button>
               <button class="btn btn-danger btn-sm" onclick="deleteSchedule(${s.id})">Delete</button>
             </div>
@@ -753,6 +757,7 @@
       // Load Rules
       const resRules = await fetch('/api/dispatch-rules');
       const rules = await resRules.json();
+      window._allRules = rules;
       const tbodyRules = document.querySelector('#table-rules tbody');
       tbodyRules.innerHTML = rules.map(r => `
         <tr>
@@ -763,7 +768,7 @@
           <td><span class="badge ${r.is_enabled ? 'badge-success' : 'badge-danger'}">${r.is_enabled ? 'ACTIVE' : 'MUTED'}</span></td>
           <td>
             <div style="display: flex; gap: 0.35rem;">
-              <button class="btn btn-secondary btn-sm" onclick='openEditRuleModal(${JSON.stringify(r)})'>Edit</button>
+              <button class="btn btn-secondary btn-sm" onclick="openEditRuleModalById(${r.id})">Edit</button>
               <button class="btn btn-secondary btn-sm" onclick="toggleRule(${r.id})">${r.is_enabled ? 'Mute' : 'Activate'}</button>
               <button class="btn btn-danger btn-sm" onclick="deleteRule(${r.id})">Delete</button>
             </div>
@@ -785,7 +790,9 @@
       document.getElementById('modal-schedule').classList.add('active');
     }
 
-    function openEditScheduleModal(s) {
+    function openEditScheduleModalById(id) {
+      const s = (window._allSchedules || []).find(x => x.id === id);
+      if (!s) return;
       document.getElementById('modal-sched-id').value = s.id;
       document.getElementById('modal-sched-title').innerText = `Edit Interval Schedule #${s.id}`;
       document.getElementById('modal-sched-label').value = s.label || '';
@@ -856,7 +863,9 @@
       document.getElementById('modal-rule').classList.add('active');
     }
 
-    function openEditRuleModal(r) {
+    function openEditRuleModalById(id) {
+      const r = (window._allRules || []).find(x => x.id === id);
+      if (!r) return;
       document.getElementById('modal-rule-id').value = r.id;
       document.getElementById('modal-rule-title').innerText = `Edit Routing Rule #${r.id}`;
       document.getElementById('modal-rule-name').value = r.rule_name || '';
