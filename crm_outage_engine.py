@@ -15,8 +15,10 @@ Operational Logic:
 
 import html
 import os
+import re
 import sys
 import time
+from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -36,53 +38,61 @@ from crm_downloader import download_pending_outages, get_latest_local_outages
 from whatsapp_sender import flash_report_image
 
 
+def clean_center_name(raw_val: Any) -> str:
+    """Cleans center/AMO names by stripping codes like (HE01) or (HA02) and formatting."""
+    s = str(raw_val or "").strip()
+    s = re.sub(r"\s*\([^)]*\)", "", s).strip()
+    if not s:
+        return "Unknown"
+    # If all uppercase (like IRINJALAKUDA), title-case to Irinjalakuda
+    # If already mixed case (like Kodungalloor), preserve it
+    return s.title() if s.isupper() else s
+
+
 def analyze_crm_outages(
     df_adl_outages: pd.DataFrame,
     df_adtv_outages: pd.DataFrame,
 ) -> Dict[str, Any]:
-    """Cleans and filters active pending outages across ADL and ADTv."""
+    """
+    Cleans and filters active pending outages across ADL and ADTv.
+    Compiles both divisions into a single unified list grouped by Center for Excel-style reporting.
+    """
     df_adl = df_adl_outages.copy()
     df_adtv = df_adtv_outages.copy()
 
     df_adl.columns = [str(c).strip().upper() for c in df_adl.columns]
     df_adtv.columns = [str(c).strip().upper() for c in df_adtv.columns]
 
-    active_adl = []
-    active_adtv = []
+    active_adl: List[Dict[str, Any]] = []
+    active_adtv: List[Dict[str, Any]] = []
+    all_pending: List[Dict[str, Any]] = []
 
     # 1. Process ADL Outages
     if len(df_adl) > 0 and "STATUS" in df_adl.columns:
-        # Filter pending/open outages
         for _, r in df_adl.iterrows():
             status = str(r.get("STATUS", "")).strip()
             if status.lower() in ("closed", "resolved"):
                 continue
 
             outage_id = str(r.get("ID", "")).strip()
-            node_name = str(r.get("FIBRENODENAME", "")).strip()
-            center = str(r.get("CENTER", r.get("AREA", "-"))).strip()
-            location = str(r.get("LOCATION", "-")).strip()
-            prob_type = str(r.get("PROBLEMTYPE", "Network Issue")).strip()
+            raw_center = r.get("CENTER") or r.get("AREA") or "-"
+            center = clean_center_name(raw_center)
             login_time = str(r.get("LOGINTIME", "-")).strip()
-            restoration = str(r.get("PROBABLERESTORATION", "-")).strip()
-            child_count = r.get("NOOFCHILD", 0)
-            try:
-                child_count = int(float(child_count))
-            except Exception:
-                child_count = 0
 
-            active_adl.append({
-                "service": "ADL Broadband",
-                "id": outage_id,
-                "node": node_name or "-",
+            item = {
+                "division": "ADL",
                 "center": center,
-                "location": location,
-                "problem": prob_type,
+                "raw_center": str(raw_center).strip(),
+                "outage_id": outage_id,
                 "login_time": login_time,
-                "restoration": restoration,
-                "affected_count": child_count,
                 "status": status or "Pending",
-            })
+                "node": str(r.get("FIBRENODENAME", "-")).strip(),
+                "location": str(r.get("LOCATION", "-")).strip(),
+                "problem": str(r.get("PROBLEMTYPE", "Network Issue")).strip(),
+                "restoration": str(r.get("PROBABLERESTORATION", "-")).strip(),
+            }
+            active_adl.append(item)
+            all_pending.append(item)
 
     # 2. Process ADTv Outages
     if len(df_adtv) > 0 and "STATUS" in df_adtv.columns:
@@ -92,37 +102,45 @@ def analyze_crm_outages(
                 continue
 
             outage_id = str(r.get("ID", "")).strip()
-            node_name = str(r.get("FIBRENODENAME", "")).strip()
-            area = str(r.get("AREA", "-")).strip()
-            location = str(r.get("LOCATION", "-")).strip()
-            prob_type = str(r.get("PROBLEMTYPE", "Network Issue")).strip()
+            raw_center = r.get("AREA") or r.get("CENTER") or "-"
+            center = clean_center_name(raw_center)
             login_time = str(r.get("LOGINTIME", "-")).strip()
-            restoration = str(r.get("PROBABLERESTORATION", "-")).strip()
-            child_count = r.get("NOOFCHILD", 0)
-            try:
-                child_count = int(float(child_count))
-            except Exception:
-                child_count = 0
 
-            active_adtv.append({
-                "service": "ADTv Digital TV",
-                "id": outage_id,
-                "node": node_name or "-",
-                "center": area,
-                "location": location,
-                "problem": prob_type,
+            item = {
+                "division": "ADTv",
+                "center": center,
+                "raw_center": str(raw_center).strip(),
+                "outage_id": outage_id,
                 "login_time": login_time,
-                "restoration": restoration,
-                "affected_count": child_count,
                 "status": status or "Pending",
-            })
+                "node": str(r.get("FIBRENODENAME", "-")).strip(),
+                "location": str(r.get("LOCATION", "-")).strip(),
+                "problem": str(r.get("PROBLEMTYPE", "Network Issue")).strip(),
+                "restoration": str(r.get("PROBABLERESTORATION", "-")).strip(),
+            }
+            active_adtv.append(item)
+            all_pending.append(item)
+
+    # Group by Center:
+    by_center = defaultdict(list)
+    for o in all_pending:
+        by_center[o["center"]].append(o)
+
+    # Sort outages inside each center by login_time descending (newest first)
+    for c in by_center:
+        by_center[c].sort(key=lambda x: str(x["login_time"]), reverse=True)
+
+    # Sort centers by outage count descending, then alphabetically
+    grouped_centers = sorted(by_center.items(), key=lambda item: (-len(item[1]), item[0]))
 
     return {
         "adl_outages": active_adl,
         "adtv_outages": active_adtv,
+        "all_outages": all_pending,
+        "grouped_centers": grouped_centers,
         "total_adl": len(active_adl),
         "total_adtv": len(active_adtv),
-        "total_outages": len(active_adl) + len(active_adtv),
+        "total_outages": len(all_pending),
     }
 
 
@@ -135,7 +153,7 @@ def format_crm_outages_whatsapp_message(
     total_outages = analysis["total_outages"]
 
     lines = [
-        "⚡ *ASIANET CRM PENDING OUTAGES REPORT* ⚡",
+        "⚡ *ASIANET PENDING OUTAGES REPORT* ⚡",
         f"📍 *Region:* {region_name} | ⏰ *Time:* {now_str}",
         "────────────────────────────",
     ]
@@ -147,31 +165,80 @@ def format_crm_outages_whatsapp_message(
 
     lines.append(f"⚠️ *TOTAL PENDING OUTAGES:* {total_outages}\n")
 
-    # ADL
-    if analysis["adl_outages"]:
-        lines.append(f"🔴 *ADL BROADBAND OUTAGES ({len(analysis['adl_outages'])}):*")
-        for idx, o in enumerate(analysis["adl_outages"], 1):
-            lines.append(f"{idx}. *Outage #{o['id']}* ({o['status']})")
-            lines.append(f"   Center: {o['center']} | Location: {o['location']}")
-            lines.append(f"   Node(s): `{o['node'][:60]}`")
-            lines.append(f"   Reason: {o['problem']}")
-            lines.append(f"   Logged: {o['login_time']} | ETA: {o['restoration']}")
-            lines.append(f"   Affected Tickets: *{o['affected_count']}*\n")
-
-    # ADTv
-    if analysis["adtv_outages"]:
-        lines.append(f"🔵 *ADTV DIGITAL TV OUTAGES ({len(analysis['adtv_outages'])}):*")
-        for idx, o in enumerate(analysis["adtv_outages"], 1):
-            lines.append(f"{idx}. *Outage #{o['id']}* ({o['status']})")
-            lines.append(f"   Area: {o['center']} | Location: {o['location']}")
-            lines.append(f"   Node(s): `{o['node'][:60]}`")
-            lines.append(f"   Reason: {o['problem']}")
-            lines.append(f"   Logged: {o['login_time']} | ETA: {o['restoration']}")
-            lines.append(f"   Affected Tickets: *{o['affected_count']}*\n")
+    grouped = analysis.get("grouped_centers", [])
+    for center, outages in grouped:
+        lines.append(f"📍 *{center}*")
+        for o in outages:
+            div_tag = f"[{o['division']}]"
+            lines.append(f"   • {div_tag} *Outage #{o['outage_id']}* | Logged: {o['login_time']}")
+        lines.append("")
 
     lines.append("────────────────────────────")
-    lines.append("🤖 _Automated 4-Hour CRM Outages Operations Dispatcher_")
+    lines.append("🤖 _Automated 4-Hour CRM Outages Dispatcher_")
     return "\n".join(lines)
+
+
+def build_outage_table_html(
+    title: str,
+    grouped_centers: List[Tuple[str, List[Dict[str, Any]]]],
+) -> str:
+    """
+    Builds pixel-perfect HTML table matching user's Excel specifications:
+    - Title banner: #FFC000 (Gold/Amber)
+    - Column headers: #D9E1F2 (Light Blue)
+    - Columns: Center | Division | Outage ID | Log in Time
+    - Borders: 1px solid #000000 (Black)
+    - Center cell merged with rowspan across multiple outages
+    """
+    if not grouped_centers:
+        return f"""
+        <table class="report-table">
+            <thead>
+                <tr><th colspan="4" class="title-cell">{html.escape(title)}</th></tr>
+                <tr>
+                    <th class="col-center">Center</th>
+                    <th class="col-division">Division</th>
+                    <th class="col-id">Outage ID</th>
+                    <th class="col-time">Log in Time</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td colspan="4" class="empty-cell">
+                        No Pending Outages Reported in CRM
+                    </td>
+                </tr>
+            </tbody>
+        </table>"""
+
+    tbody = ""
+    for center, outages in grouped_centers:
+        rspan = len(outages)
+        for idx, item in enumerate(outages):
+            tbody += "<tr>"
+            if idx == 0:
+                rowspan_attr = f' rowspan="{rspan}"' if rspan > 1 else ""
+                tbody += f'<td{rowspan_attr} class="data-center"><strong>{html.escape(center)}</strong></td>'
+            tbody += f'<td class="data-division">{html.escape(item["division"])}</td>'
+            tbody += f'<td class="data-id">{html.escape(str(item["outage_id"]))}</td>'
+            tbody += f'<td class="data-time">{html.escape(str(item["login_time"]))}</td>'
+            tbody += "</tr>\n"
+
+    return f"""
+    <table class="report-table">
+        <thead>
+            <tr><th colspan="4" class="title-cell">{html.escape(title)}</th></tr>
+            <tr>
+                <th class="col-center">Center</th>
+                <th class="col-division">Division</th>
+                <th class="col-id">Outage ID</th>
+                <th class="col-time">Log in Time</th>
+            </tr>
+        </thead>
+        <tbody>
+            {tbody}
+        </tbody>
+    </table>"""
 
 
 def render_crm_outages_report_image(
@@ -179,262 +246,145 @@ def render_crm_outages_report_image(
     region_name: str = DEFAULT_REGION_NAME,
     dest_path: Optional[Path] = None,
 ) -> Path:
-    """Renders pixel-perfect High-DPI Retina JPEG card using Playwright."""
+    """
+    Renders pixel-perfect High-DPI JPEG report matching Excel specifications:
+    - Exact color codes (#FFC000 title, #D9E1F2 column headers, #000000 borders)
+    - Unified table with Division (ADL / ADTv)
+    - Merged Center cells for multi-outage centers
+    """
     dest = dest_path or CRM_OUTAGE_ALERT_IMAGE_PATH
     dest.parent.mkdir(parents=True, exist_ok=True)
     now_str = datetime.now().strftime("%d-%b-%Y %I:%M %p")
 
-    adl_outages = analysis["adl_outages"]
-    adtv_outages = analysis["adtv_outages"]
-    total_outages = analysis["total_outages"]
-
-    rows_html = ""
-    row_num = 1
-
-    for o in adl_outages:
-        node_display = html.escape(o['node'][:70]) + ("..." if len(o['node']) > 70 else "")
-        rows_html += f"""
-        <tr class="row-adl">
-            <td class="col-num">{row_num}</td>
-            <td class="col-service service-adl">ADL Broadband</td>
-            <td class="col-id"><strong>#{html.escape(o['id'])}</strong></td>
-            <td class="col-center">{html.escape(o['center'])}</td>
-            <td class="col-node">{node_display}</td>
-            <td class="col-problem">{html.escape(o['problem'])}</td>
-            <td class="col-time">{html.escape(o['login_time'])}</td>
-            <td class="col-eta">{html.escape(o['restoration'])}</td>
-            <td class="col-affected text-center"><strong>{o['affected_count']}</strong></td>
-            <td class="col-status text-center"><span class="badge badge-pending">{html.escape(o['status'])}</span></td>
-        </tr>
-        """
-        row_num += 1
-
-    for o in adtv_outages:
-        node_display = html.escape(o['node'][:70]) + ("..." if len(o['node']) > 70 else "")
-        rows_html += f"""
-        <tr class="row-adtv">
-            <td class="col-num">{row_num}</td>
-            <td class="col-service service-adtv">ADTv Digital TV</td>
-            <td class="col-id"><strong>#{html.escape(o['id'])}</strong></td>
-            <td class="col-center">{html.escape(o['center'])}</td>
-            <td class="col-node">{node_display}</td>
-            <td class="col-problem">{html.escape(o['problem'])}</td>
-            <td class="col-time">{html.escape(o['login_time'])}</td>
-            <td class="col-eta">{html.escape(o['restoration'])}</td>
-            <td class="col-affected text-center"><strong>{o['affected_count']}</strong></td>
-            <td class="col-status text-center"><span class="badge badge-pending">{html.escape(o['status'])}</span></td>
-        </tr>
-        """
-        row_num += 1
-
-    if total_outages == 0:
-        rows_html = f"""
-        <tr>
-            <td colspan="10" class="col-empty">
-                <div class="empty-banner">
-                    <span class="empty-icon">&#10004;</span>
-                    <strong>NO PENDING OUTAGES REPORTED IN CRM</strong>
-                    <p>Network status healthy. No open outages recorded in Softcode CRM.</p>
-                </div>
-            </td>
-        </tr>
-        """
+    grouped = analysis.get("grouped_centers", [])
+    table_html = build_outage_table_html("Pending Outage Report", grouped)
 
     html_content = f"""<!DOCTYPE html>
 <html>
 <head>
     <meta charset="utf-8">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
     <style>
-        * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+        * {{ box-sizing: border-box; margin: 0; padding: 0; }}
         body {{
-            font-family: 'Inter', -apple-system, sans-serif;
-            background: #0f172a;
-            color: #1e293b;
-            padding: 30px;
-            display: inline-block;
-            min-width: 1550px;
-        }}
-        .card {{
+            font-family: 'Calibri', 'Segoe UI', Arial, Helvetica, sans-serif;
             background: #ffffff;
-            border-radius: 12px;
-            overflow: hidden;
-            box-shadow: 0 10px 25px rgba(0,0,0,0.3);
-            border: 2px solid #cbd5e1;
-        }}
-        .header {{
-            background: linear-gradient(135deg, #1e3a8a 0%, #0f172a 100%);
-            color: #ffffff;
-            padding: 24px 30px;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-        }}
-        .header-title h1 {{
-            font-size: 26px;
-            font-weight: 900;
-            letter-spacing: 0.5px;
-            text-transform: uppercase;
-            display: flex;
-            align-items: center;
-            gap: 12px;
-        }}
-        .header-title p {{
-            font-size: 14px;
-            font-weight: 500;
-            color: #93c5fd;
-            margin-top: 4px;
-        }}
-        .header-meta {{
-            text-align: right;
-            display: flex;
-            gap: 16px;
-        }}
-        .meta-pill {{
-            background: rgba(255,255,255,0.15);
-            border: 1px solid rgba(255,255,255,0.25);
-            padding: 8px 16px;
-            border-radius: 8px;
-            font-size: 13px;
-            font-weight: 700;
-        }}
-        .meta-pill strong {{
-            display: block;
-            font-size: 18px;
-            color: #fbbf24;
-        }}
-
-        table {{
-            width: 100%;
-            border-collapse: collapse;
-            font-size: 13px;
-        }}
-        thead {{
-            background: #f1f5f9;
-            border-bottom: 2px solid #cbd5e1;
-        }}
-        th {{
-            padding: 13px 14px;
-            font-weight: 800;
-            text-transform: uppercase;
-            font-size: 11px;
-            letter-spacing: 0.05em;
-            color: #475569;
-            text-align: left;
-            border-right: 1px solid #e2e8f0;
-        }}
-        tbody tr {{
-            border-bottom: 1px solid #e2e8f0;
-        }}
-        tbody tr:nth-child(even) {{ background: #fafafa; }}
-        td {{
-            padding: 11px 14px;
-            border-right: 1px solid #e2e8f0;
-            vertical-align: middle;
-        }}
-        .col-num {{ width: 35px; text-align: center; font-weight: 700; color: #94a3b8; }}
-        .col-service {{ width: 130px; font-weight: 800; font-size: 11px; text-transform: uppercase; }}
-        .service-adl {{ color: #b91c1c; }}
-        .service-adtv {{ color: #0284c7; }}
-        .col-id {{ font-family: 'JetBrains Mono', monospace; font-size: 13px; color: #1e293b; width: 90px; }}
-        .col-center {{ font-weight: 600; width: 120px; }}
-        .col-node {{ font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #0f172a; max-width: 320px; }}
-        .col-problem {{ max-width: 180px; font-weight: 500; color: #475569; }}
-        .col-time {{ width: 130px; font-size: 12px; color: #64748b; font-family: 'JetBrains Mono', monospace; }}
-        .col-eta {{ width: 130px; font-size: 12px; color: #b45309; font-weight: 600; font-family: 'JetBrains Mono', monospace; }}
-        .col-affected {{ width: 75px; font-size: 15px; color: #dc2626; }}
-        .col-status {{ width: 100px; }}
-
-        .badge {{
+            padding: 16px;
             display: inline-block;
-            padding: 3px 8px;
-            border-radius: 5px;
-            font-size: 11px;
-            font-weight: 800;
-            text-transform: uppercase;
         }}
-        .badge-pending {{ background: #fef3c7; color: #92400e; border: 1px solid #fde68a; }}
-
-        .col-empty {{
-            text-align: center;
-            padding: 60px 20px;
-            background: #f8fafc;
-        }}
-        .empty-banner {{
+        .report-wrapper {{
             display: flex;
             flex-direction: column;
-            align-items: center;
-            gap: 8px;
+            gap: 16px;
+            background: #ffffff;
         }}
-        .empty-icon {{ font-size: 48px; color: #16a34a; }}
-        .empty-banner strong {{ font-size: 20px; color: #16a34a; }}
-        .empty-banner p {{ font-size: 14px; color: #64748b; }}
+        .report-table {{
+            border-collapse: collapse;
+            width: 580px;
+            border: 1px solid #000000;
+            background: #ffffff;
+            color: #000000;
+        }}
+        .title-cell {{
+            background-color: #FFC000 !important;
+            color: #000000 !important;
+            font-weight: bold;
+            font-size: 15px;
+            text-align: center;
+            padding: 6px 10px;
+            border: 1px solid #000000;
+            letter-spacing: 0.3px;
+        }}
+        th.col-center, th.col-division, th.col-id, th.col-time {{
+            background-color: #D9E1F2 !important;
+            color: #000000 !important;
+            font-weight: bold;
+            font-size: 14px;
+            padding: 5px 8px;
+            border: 1px solid #000000;
+        }}
+        th.col-center {{ width: 32%; text-align: left; }}
+        th.col-division {{ width: 18%; text-align: left; }}
+        th.col-id {{ width: 20%; text-align: right; }}
+        th.col-time {{ width: 30%; text-align: left; }}
 
-        .footer {{
-            background: #f8fafc;
-            padding: 14px 30px;
-            border-top: 1px solid #e2e8f0;
-            display: flex;
-            justify-content: space-between;
-            font-size: 12px;
+        .data-center {{
+            background-color: #FFFFFF;
+            color: #000000;
+            font-weight: bold;
+            vertical-align: middle;
+            text-align: left;
+            padding: 4px 8px;
+            border: 1px solid #000000;
+            font-size: 13px;
+        }}
+        .data-division {{
+            background-color: #FFFFFF;
+            color: #000000;
+            font-weight: normal;
+            vertical-align: middle;
+            text-align: left;
+            padding: 4px 8px;
+            border: 1px solid #000000;
+            font-size: 13px;
+        }}
+        .data-id {{
+            background-color: #FFFFFF;
+            color: #000000;
+            font-weight: normal;
+            vertical-align: middle;
+            text-align: right;
+            padding: 4px 8px;
+            border: 1px solid #000000;
+            font-size: 13px;
+        }}
+        .data-time {{
+            background-color: #FFFFFF;
+            color: #000000;
+            font-weight: normal;
+            vertical-align: middle;
+            text-align: left;
+            padding: 4px 8px;
+            border: 1px solid #000000;
+            font-size: 13px;
+            white-space: nowrap;
+        }}
+        .empty-cell {{
+            text-align: center;
+            padding: 10px;
+            font-weight: bold;
+            color: #15803d;
+            background: #ffffff;
+            border: 1px solid #000000;
+            font-size: 13px;
+        }}
+        .footer-note {{
+            text-align: right;
+            font-size: 11px;
             color: #64748b;
             font-weight: 600;
+            margin-top: -8px;
+            margin-right: 4px;
         }}
     </style>
 </head>
 <body>
-    <div class="card">
-        <div class="header">
-            <div class="header-title">
-                <h1>&#9889; CRM Pending Outages Report</h1>
-                <p>Asianet Softcode CRMS (RFCRM017 &bull; RFCRM018) &bull; Region: <strong>{region_name}</strong> &bull; {now_str}</p>
-            </div>
-            <div class="header-meta">
-                <div class="meta-pill">
-                    <span>ACTIVE OUTAGES</span>
-                    <strong>{total_outages}</strong>
-                </div>
-            </div>
-        </div>
-
-        <table>
-            <thead>
-                <tr>
-                    <th class="col-num">#</th>
-                    <th class="col-service">Service</th>
-                    <th class="col-id">Outage ID</th>
-                    <th class="col-center">Center / Area</th>
-                    <th class="col-node">Fiber Node(s)</th>
-                    <th class="col-problem">Problem Type</th>
-                    <th class="col-time">Logged Time</th>
-                    <th class="col-eta">Expected ETA</th>
-                    <th class="col-affected text-center">Affected</th>
-                    <th class="col-status text-center">Status</th>
-                </tr>
-            </thead>
-            <tbody>
-                {rows_html}
-            </tbody>
-        </table>
-
-        <div class="footer">
-            <span>&bull; Automated 4-Hour Softcode Outage Pipeline</span>
-            <span>Asianet Network Operations Tracker &bull; Confidential</span>
-        </div>
+    <div class="report-wrapper">
+        {table_html}
+        <div class="footer-note">{html.escape(region_name)} &bull; {now_str}</div>
     </div>
 </body>
 </html>"""
 
+    # Render with Playwright at 2.5x High-DPI scale
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page(device_scale_factor=2.5)
         page.set_content(html_content, wait_until="networkidle")
-        card = page.locator(".card")
-        card.screenshot(path=str(dest), type="jpeg", quality=95)
+        report = page.locator(".report-wrapper")
+        report.screenshot(path=str(dest), type="jpeg", quality=95)
         browser.close()
 
-    print(f"[CRM Outage Engine] High-DPI Outages Image rendered: {dest.name}")
+    print(f"[CRM Outage Engine] Exact Excel-Style Outage Image rendered: {dest.name}")
     return dest
 
 
