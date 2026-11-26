@@ -64,12 +64,18 @@ def init_db():
             report_type TEXT NOT NULL,
             target_recipients TEXT NOT NULL,
             description TEXT,
+            dispatch_mode TEXT DEFAULT 'group',
             is_enabled INTEGER DEFAULT 1,
             created_at TEXT,
             updated_at TEXT,
             FOREIGN KEY (region_id) REFERENCES regions (id) ON DELETE CASCADE
         )
         """)
+
+        # Migration: Ensure dispatch_mode exists in dispatch_rules
+        rule_cols = [row[1] for row in c.execute("PRAGMA table_info(dispatch_rules)").fetchall()]
+        if "dispatch_mode" not in rule_cols:
+            c.execute("ALTER TABLE dispatch_rules ADD COLUMN dispatch_mode TEXT DEFAULT 'group'")
 
         # 3. Schedule Settings
         c.execute("""
@@ -167,54 +173,102 @@ def init_db():
         ON CONFLICT(region_id) DO NOTHING
         """, (DEFAULT_REGION_ID, ADL_FIBER_NODE_THRESHOLD, ADTV_FIBER_NODE_THRESHOLD, now_str))
 
-        # Seed Default Dispatch Rules if empty
+        # Seed Default Dispatch Rules (4 independent reports) if empty
         c.execute("SELECT COUNT(*) FROM dispatch_rules WHERE region_id = ?", (DEFAULT_REGION_ID,))
         if c.fetchone()[0] == 0:
             recipients_str = ", ".join(WHATSAPP_GROUPS)
-            c.execute("""
-            INSERT INTO dispatch_rules (region_id, rule_name, report_type, target_recipients, description, is_enabled, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, 1, ?, ?)
-            """, (DEFAULT_REGION_ID, "Fiber Node Complaint Check", "fiber_node_alert", recipients_str, "Alerts when ADL >= 3 or ADTv >= 5 on any Fiber Node", now_str, now_str))
+            for r_name, r_type, r_desc in (
+                ("ADL Pending Outage", "adl_outage", "ADL active/pending CRM outages"),
+                ("ADTv Pending Outage", "adtv_outage", "ADTv active/pending CRM outages"),
+                ("ADL Node Complaint Tracker", "adl_node_complaint", "ADL Fiber Nodes exceeding ticket threshold"),
+                ("ADTv Node Complaint Tracker", "adtv_node_complaint", "ADTv Fiber Nodes exceeding ticket threshold"),
+            ):
+                c.execute("""
+                INSERT INTO dispatch_rules (region_id, rule_name, report_type, target_recipients, description, dispatch_mode, is_enabled, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, 'group', 1, ?, ?)
+                """, (DEFAULT_REGION_ID, r_name, r_type, recipients_str, r_desc, now_str, now_str))
 
-            c.execute("""
-            INSERT INTO dispatch_rules (region_id, rule_name, report_type, target_recipients, description, is_enabled, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, 1, ?, ?)
-            """, (DEFAULT_REGION_ID, "CRM pending Outages Report", "crm_outage", recipients_str, "Summary of active/pending CRM outages across ADL & ADTv", now_str, now_str))
-
-        # Seed Default Schedules if empty
+        # Seed Default Schedules (4 independent reports) if empty
         c.execute("SELECT COUNT(*) FROM schedule_times WHERE region_id = ?", (DEFAULT_REGION_ID,))
         if c.fetchone()[0] == 0:
-            c.execute("""
-            INSERT INTO schedule_times (region_id, report_type, interval_minutes, label, is_enabled, created_at)
-            VALUES (?, ?, ?, ?, 1, ?)
-            """, (DEFAULT_REGION_ID, "fiber_node_alert", FIBER_NODE_INTERVAL_MINUTES, "Fiber Node Complaint Check", now_str))
+            for s_type, s_interval, s_label in (
+                ("adl_outage", OUTAGE_REPORT_INTERVAL_HOURS * 60, "ADL Pending Outage"),
+                ("adtv_outage", OUTAGE_REPORT_INTERVAL_HOURS * 60, "ADTv Pending Outage"),
+                ("adl_node_complaint", FIBER_NODE_INTERVAL_MINUTES, "ADL Node Complaint Tracker"),
+                ("adtv_node_complaint", FIBER_NODE_INTERVAL_MINUTES, "ADTv Node Complaint Tracker"),
+            ):
+                c.execute("""
+                INSERT INTO schedule_times (region_id, report_type, interval_minutes, label, is_enabled, created_at)
+                VALUES (?, ?, ?, ?, 1, ?)
+                """, (DEFAULT_REGION_ID, s_type, s_interval, s_label, now_str))
 
-            c.execute("""
-            INSERT INTO schedule_times (region_id, report_type, interval_minutes, label, is_enabled, created_at)
-            VALUES (?, ?, ?, ?, 1, ?)
-            """, (DEFAULT_REGION_ID, "crm_outage", OUTAGE_REPORT_INTERVAL_HOURS * 60, "CRM pending Outages Report", now_str))
+        # Non-destructive migration from legacy 2-report rows -> 4 independent reports
+        legacy_scheds = c.execute(
+            "SELECT * FROM schedule_times WHERE report_type IN ('crm_outage', 'fiber_node_alert') ORDER BY id ASC"
+        ).fetchall()
+        for ls in legacy_scheds:
+            ls_dict = dict(ls)
+            reg = ls_dict["region_id"]
+            if ls_dict["report_type"] == "crm_outage":
+                targets = (("adl_outage", "ADL Pending Outage"), ("adtv_outage", "ADTv Pending Outage"))
+            else:
+                targets = (("adl_node_complaint", "ADL Node Complaint Tracker"), ("adtv_node_complaint", "ADTv Node Complaint Tracker"))
 
-        # Automatically migrate/rename existing schedule labels and rule names
-        c.execute("""
-        UPDATE schedule_times 
-        SET label = 'Fiber Node Complaint Check' 
-        WHERE label IN ('45-Minute Fiber Node Complaint Check', 'Fiber Node Outage Alert')
-        """)
-        c.execute("""
-        UPDATE schedule_times 
-        SET label = 'CRM pending Outages Report' 
-        WHERE label IN ('4-Hour CRM Outages Report', '4-hour CRM Pending Outages Report')
-        """)
-        c.execute("""
-        UPDATE dispatch_rules 
-        SET rule_name = 'Fiber Node Complaint Check' 
-        WHERE rule_name IN ('45-min Fiber Node Outage Alert', '45-Minute Fiber Node Outage Alert')
-        """)
-        c.execute("""
-        UPDATE dispatch_rules 
-        SET rule_name = 'CRM pending Outages Report' 
-        WHERE rule_name IN ('4-hour CRM Pending Outages Report', '4-Hour CRM Outages Report')
-        """)
+            for new_type, new_label in targets:
+                exists = c.execute(
+                    "SELECT COUNT(*) FROM schedule_times WHERE region_id = ? AND report_type = ?",
+                    (reg, new_type),
+                ).fetchone()[0]
+                if exists == 0:
+                    c.execute("""
+                    INSERT INTO schedule_times (region_id, report_type, interval_minutes, label, is_enabled, start_time, end_time, last_run, last_status, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, (
+                        reg,
+                        new_type,
+                        ls_dict.get("interval_minutes", 45),
+                        new_label,
+                        ls_dict.get("is_enabled", 1),
+                        ls_dict.get("start_time") or "00:00",
+                        ls_dict.get("end_time") or "23:59",
+                        ls_dict.get("last_run"),
+                        ls_dict.get("last_status"),
+                        ls_dict.get("created_at") or now_str,
+                    ))
+            c.execute("DELETE FROM schedule_times WHERE id = ?", (ls_dict["id"],))
+
+        legacy_rules = c.execute(
+            "SELECT * FROM dispatch_rules WHERE report_type IN ('crm_outage', 'fiber_node_alert') ORDER BY id ASC"
+        ).fetchall()
+        for lr in legacy_rules:
+            lr_dict = dict(lr)
+            reg = lr_dict["region_id"]
+            if lr_dict["report_type"] == "crm_outage":
+                targets = (("adl_outage", "ADL Pending Outage"), ("adtv_outage", "ADTv Pending Outage"))
+            else:
+                targets = (("adl_node_complaint", "ADL Node Complaint Tracker"), ("adtv_node_complaint", "ADTv Node Complaint Tracker"))
+
+            for new_type, new_name in targets:
+                exists = c.execute(
+                    "SELECT COUNT(*) FROM dispatch_rules WHERE region_id = ? AND report_type = ?",
+                    (reg, new_type),
+                ).fetchone()[0]
+                if exists == 0:
+                    c.execute("""
+                    INSERT INTO dispatch_rules (region_id, rule_name, report_type, target_recipients, description, dispatch_mode, is_enabled, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, (
+                        reg,
+                        new_name,
+                        new_type,
+                        lr_dict.get("target_recipients") or ", ".join(WHATSAPP_GROUPS),
+                        lr_dict.get("description") or "",
+                        lr_dict.get("dispatch_mode") or "group",
+                        lr_dict.get("is_enabled", 1),
+                        lr_dict.get("created_at") or now_str,
+                        now_str,
+                    ))
+            c.execute("DELETE FROM dispatch_rules WHERE id = ?", (lr_dict["id"],))
 
         need_dir_seed = (
             c.execute(
@@ -307,32 +361,150 @@ def get_dispatch_rules(region_id: str = DEFAULT_REGION_ID, report_type: Optional
         return [dict(r) for r in rows]
 
 
-def add_dispatch_rule(region_id: str, rule_name: str, report_type: str, target_recipients: str, description: str = "") -> int:
+REPORT_TYPE_LABELS = {
+    "adl_outage": "ADL Pending Outage",
+    "adtv_outage": "ADTv Pending Outage",
+    "adl_node_complaint": "ADL Node Complaint Tracker",
+    "adtv_node_complaint": "ADTv Node Complaint Tracker",
+    "fiber_node_alert": "Fiber Node Complaint Check",
+    "crm_outage": "CRM pending Outages Report",
+}
+
+
+def _normalize_dispatch_mode(mode: Optional[str]) -> str:
+    return "individual" if str(mode or "").strip().lower() == "individual" else "group"
+
+
+def add_dispatch_rule(
+    region_id: str,
+    rule_name: str,
+    report_type: str,
+    target_recipients: str,
+    description: str = "",
+    dispatch_mode: str = "group",
+) -> int:
     with _DB_LOCK:
         conn = get_connection()
         now_str = datetime.now().isoformat()
         cur = conn.cursor()
         cur.execute("""
-        INSERT INTO dispatch_rules (region_id, rule_name, report_type, target_recipients, description, is_enabled, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, 1, ?, ?)
-        """, (region_id.lower().strip(), rule_name.strip(), report_type.strip(), target_recipients.strip(), description.strip(), now_str, now_str))
+        INSERT INTO dispatch_rules (region_id, rule_name, report_type, target_recipients, description, dispatch_mode, is_enabled, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+        """, (
+            region_id.lower().strip(),
+            rule_name.strip(),
+            report_type.strip(),
+            target_recipients.strip(),
+            description.strip(),
+            _normalize_dispatch_mode(dispatch_mode),
+            now_str,
+            now_str,
+        ))
         rule_id = cur.lastrowid
         conn.commit()
         conn.close()
         return rule_id
 
 
-def update_dispatch_rule(rule_id: int, rule_name: str, report_type: str, target_recipients: str, description: str = "", is_enabled: int = 1):
+def update_dispatch_rule(
+    rule_id: int,
+    rule_name: str,
+    report_type: str,
+    target_recipients: str,
+    description: str = "",
+    is_enabled: int = 1,
+    dispatch_mode: Optional[str] = None,
+):
     with _DB_LOCK:
         conn = get_connection()
         now_str = datetime.now().isoformat()
-        conn.execute("""
-        UPDATE dispatch_rules
-        SET rule_name = ?, report_type = ?, target_recipients = ?, description = ?, is_enabled = ?, updated_at = ?
-        WHERE id = ?
-        """, (rule_name.strip(), report_type.strip(), target_recipients.strip(), description.strip(), is_enabled, now_str, rule_id))
+        if dispatch_mode is not None:
+            conn.execute("""
+            UPDATE dispatch_rules
+            SET rule_name = ?, report_type = ?, target_recipients = ?, description = ?, dispatch_mode = ?, is_enabled = ?, updated_at = ?
+            WHERE id = ?
+            """, (
+                rule_name.strip(),
+                report_type.strip(),
+                target_recipients.strip(),
+                description.strip(),
+                _normalize_dispatch_mode(dispatch_mode),
+                is_enabled,
+                now_str,
+                rule_id,
+            ))
+        else:
+            conn.execute("""
+            UPDATE dispatch_rules
+            SET rule_name = ?, report_type = ?, target_recipients = ?, description = ?, is_enabled = ?, updated_at = ?
+            WHERE id = ?
+            """, (rule_name.strip(), report_type.strip(), target_recipients.strip(), description.strip(), is_enabled, now_str, rule_id))
         conn.commit()
         conn.close()
+
+
+def set_dispatch_rule_mode(rule_id: int, dispatch_mode: str) -> str:
+    mode = _normalize_dispatch_mode(dispatch_mode)
+    with _DB_LOCK:
+        conn = get_connection()
+        conn.execute(
+            "UPDATE dispatch_rules SET dispatch_mode = ?, updated_at = ? WHERE id = ?",
+            (mode, datetime.now().isoformat(), rule_id),
+        )
+        conn.commit()
+        conn.close()
+    return mode
+
+
+def set_report_dispatch_mode(
+    report_type: str,
+    dispatch_mode: str,
+    region_id: str = DEFAULT_REGION_ID,
+) -> str:
+    mode = _normalize_dispatch_mode(dispatch_mode)
+    rtype = report_type.strip()
+    reg = region_id.lower().strip()
+    now_str = datetime.now().isoformat()
+    with _DB_LOCK:
+        conn = get_connection()
+        cur = conn.execute(
+            "UPDATE dispatch_rules SET dispatch_mode = ?, updated_at = ? WHERE region_id = ? AND report_type = ?",
+            (mode, now_str, reg, rtype),
+        )
+        if cur.rowcount == 0:
+            conn.execute("""
+            INSERT INTO dispatch_rules (region_id, rule_name, report_type, target_recipients, description, dispatch_mode, is_enabled, created_at, updated_at)
+            VALUES (?, ?, ?, ?, '', ?, 1, ?, ?)
+            """, (reg, REPORT_TYPE_LABELS.get(rtype, rtype), rtype, ", ".join(WHATSAPP_GROUPS), mode, now_str, now_str))
+        conn.commit()
+        conn.close()
+    return mode
+
+
+def get_report_dispatch_config(
+    report_type: str,
+    region_id: str = DEFAULT_REGION_ID,
+) -> Dict[str, Any]:
+    """Resolves whether a report dispatches to configured WhatsApp group(s) or individually to center teams."""
+    rules = get_dispatch_rules(region_id=region_id, report_type=report_type)
+    enabled_rules = [r for r in rules if r.get("is_enabled", 1) == 1]
+    group_targets: List[str] = []
+    individual_enabled = False
+    for r in enabled_rules:
+        mode = _normalize_dispatch_mode(r.get("dispatch_mode"))
+        if mode == "individual":
+            individual_enabled = True
+        else:
+            for t in str(r.get("target_recipients", "")).split(","):
+                clean_t = t.strip()
+                if clean_t and clean_t not in group_targets:
+                    group_targets.append(clean_t)
+    return {
+        "has_enabled_rules": len(enabled_rules) > 0,
+        "group_targets": group_targets,
+        "individual_enabled": individual_enabled,
+        "dispatch_mode": "individual" if individual_enabled and not group_targets else ("individual" if any(_normalize_dispatch_mode(r.get("dispatch_mode")) == "individual" for r in rules) else "group"),
+    }
 
 
 def toggle_dispatch_rule(rule_id: int) -> int:

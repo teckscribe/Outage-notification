@@ -266,12 +266,15 @@ def format_crm_outages_whatsapp_message(
 def build_center_crm_outage_messages(
     analysis: Dict[str, Any],
     region_id: str = DEFAULT_REGION_ID,
+    division_filter: Optional[str] = None,
 ) -> Dict[str, List[str]]:
     """
     Maps each center's pending CRM outages to its active directory team members'
     WhatsApp numbers so each member receives only their center(s)'s outages.
+    Optionally restricts to 'ADL' or 'ADTV' via division_filter.
     """
     per_phone: Dict[str, Dict[str, Any]] = {}
+    div = division_filter.strip().upper() if division_filter else None
 
     def _assign(service_key: str, outage_items: List[Dict[str, Any]]):
         for o in outage_items:
@@ -290,8 +293,10 @@ def build_center_crm_outage_messages(
                     bucket[seen_key].add(dedup_token)
                     bucket[service_key].append(o)
 
-    _assign("adl", analysis.get("adl_outages", []))
-    _assign("adtv", analysis.get("adtv_outages", []))
+    if div in (None, "ADL"):
+        _assign("adl", analysis.get("adl_outages", []))
+    if div in (None, "ADTV"):
+        _assign("adtv", analysis.get("adtv_outages", []))
 
     result: Dict[str, List[str]] = {}
     for phone, bucket in per_phone.items():
@@ -523,11 +528,14 @@ def execute_crm_outages_cycle(
     region_id: str = DEFAULT_REGION_ID,
     download_fresh: bool = True,
     send_whatsapp: bool = True,
+    division_filter: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Complete automated operational pipeline for 4-hour CRM Outage Reports."""
+    """Complete automated operational pipeline for CRM Pending Outage Reports (all or single division)."""
+    div = division_filter.strip().upper() if division_filter else None
+    div_label = "ADL" if div == "ADL" else ("ADTv" if div == "ADTV" else "ALL")
     now_str = datetime.now().strftime("%d-%b-%Y %I:%M:%S %p")
     print("\n" + "=" * 65)
-    print(f"[CYCLE START] 4-HOUR CRM PENDING OUTAGES REPORT: {now_str}")
+    print(f"[CYCLE START] CRM PENDING OUTAGES REPORT ({div_label}): {now_str}")
     print("=" * 65)
 
     reg_obj = db_manager.get_region_by_id(region_id)
@@ -565,72 +573,88 @@ def execute_crm_outages_cycle(
     img_path = render_crm_outages_report_image(analysis, region_name=reg_name)
 
     # 5. Format separate WhatsApp text messages (exact format requested, no image)
-    outage_messages = get_crm_outage_whatsapp_messages(analysis)
-    outage_text = format_crm_outages_whatsapp_message(analysis, region_name=reg_name)
+    adl_msg = build_crm_outage_service_message("ADL", analysis.get("adl_outages", []))
+    adtv_msg = build_crm_outage_service_message("ADTv", analysis.get("adtv_outages", []))
+    all_outage_messages = [m for m in (adl_msg, adtv_msg) if m]
+    if div == "ADL":
+        outage_messages = [adl_msg] if adl_msg else []
+        selected_outages = analysis["total_adl"]
+    elif div == "ADTV":
+        outage_messages = [adtv_msg] if adtv_msg else []
+        selected_outages = analysis["total_adtv"]
+    else:
+        outage_messages = all_outage_messages
+        selected_outages = total_outages
+
+    outage_text = "\n\n────────────────────────────\n\n".join(outage_messages) if outage_messages else "All Normal (No pending outages in CRM)."
 
     # 6. Dispatch to WhatsApp if enabled (TEXT ONLY, NO IMAGE as requested)
     dispatch_status = "SKIPPED"
     dispatch_ok = True
     if send_whatsapp:
-        rules = db_manager.get_dispatch_rules(region_id, report_type="crm_outage")
-        enabled_rules = [r for r in rules if r.get("is_enabled", 1) == 1]
-        group_targets: List[str] = []
-        for r in enabled_rules:
-            for t in str(r.get("target_recipients", "")).split(","):
-                clean_t = t.strip()
-                if clean_t and clean_t not in group_targets:
-                    group_targets.append(clean_t)
-
-        cd_settings = db_manager.get_center_dispatch_settings()
-        center_map: Dict[str, List[str]] = (
-            build_center_crm_outage_messages(analysis, region_id=region_id)
-            if (cd_settings.get("crm_outage_enabled") and outage_messages)
-            else {}
-        )
-
         if not outage_messages:
             dispatch_status = "CLEAN (No pending outages; alert suppressed)"
             print("  [+] No pending outages in CRM. Alert dispatch suppressed.")
         else:
+            div_specs: List[Tuple[str, str, Optional[str]]] = []
+            if div in (None, "ADL"):
+                div_specs.append(("ADL", "adl_outage", adl_msg))
+            if div in (None, "ADTV"):
+                div_specs.append(("ADTV", "adtv_outage", adtv_msg))
+
             dispatch_map: Dict[str, List[str]] = {}
-            for grp in group_targets:
-                dispatch_map[grp] = outage_messages
-            for phone, msgs in center_map.items():
-                if phone not in dispatch_map:
-                    dispatch_map[phone] = msgs
+            group_targets_used: set[str] = set()
+            indiv_targets_used: set[str] = set()
+
+            for d_code, rpt_key, div_msg in div_specs:
+                if not div_msg:
+                    continue
+                cfg = db_manager.get_report_dispatch_config(rpt_key, region_id=region_id)
+                for grp in cfg.get("group_targets", []):
+                    dispatch_map.setdefault(grp, []).append(div_msg)
+                    group_targets_used.add(grp)
+                if cfg.get("individual_enabled"):
+                    c_map = build_center_crm_outage_messages(
+                        analysis,
+                        region_id=region_id,
+                        division_filter=d_code,
+                    )
+                    for phone, p_msgs in c_map.items():
+                        dispatch_map.setdefault(phone, []).extend(p_msgs)
+                        indiv_targets_used.add(phone)
 
             if dispatch_map:
                 print(
-                    f"  [+] Dispatching CRM Outage alerts to {len(group_targets)} group target(s) "
-                    f"and {len(center_map)} center team member(s) (no image sent)..."
+                    f"  [+] Dispatching CRM Outage ({div_label}) alerts to {len(group_targets_used)} group(s) "
+                    f"and {len(indiv_targets_used)} individual center member(s) (no image sent)..."
                 )
                 send_res = send_personalized_whatsapp_messages(dispatch_map)
                 dispatch_ok = bool(send_res.get("ok"))
                 failed = send_res.get("failed_recipients", [])
                 if dispatch_ok:
                     parts = []
-                    if group_targets:
-                        parts.append(f"{len(group_targets)} group(s)")
-                    if center_map:
-                        parts.append(f"{len(center_map)} center member(s)")
+                    if group_targets_used:
+                        parts.append(f"Group: {len(group_targets_used)}")
+                    if indiv_targets_used:
+                        parts.append(f"Individual: {len(indiv_targets_used)} center member(s)")
                     suffix = f" ({len(failed)} failed)" if failed else ""
-                    dispatch_status = f"SENT to {' + '.join(parts)}{suffix}"
+                    dispatch_status = f"SENT [{', '.join(parts)}]{suffix}"
                 else:
                     dispatch_status = (
                         f"FAILED to deliver CRM Outages alert to {len(dispatch_map)} target(s) "
                         "(check WhatsApp session / logs)"
                     )
             else:
-                dispatch_status = "NO_TARGETS (No enabled dispatch rules or matching center team members)"
-                print("  [!] Notice: No target groups or center team recipients configured.")
+                dispatch_status = "NO_TARGETS (All routing rules muted for selected report)"
+                print("  [!] Notice: No enabled routing targets for this report.")
 
-    # Cache latest messages for web dashboard
+    # Cache latest messages for web dashboard (both divisions)
     try:
         import json
         with open(OUTPUT_DIR / "crm_outage_messages.json", "w", encoding="utf-8") as f:
             json.dump({
                 "updated_at": now_str,
-                "messages": outage_messages,
+                "messages": all_outage_messages,
                 "total_outages": total_outages,
             }, f, indent=2)
     except Exception:
@@ -640,7 +664,7 @@ def execute_crm_outages_cycle(
     return {
         "status": "OK" if dispatch_ok else "ERROR",
         "message": "" if dispatch_ok else dispatch_status,
-        "total_outages": total_outages,
+        "total_outages": selected_outages,
         "adl_outages": analysis["total_adl"],
         "adtv_outages": analysis["total_adtv"],
         "dispatch_status": dispatch_status,

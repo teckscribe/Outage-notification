@@ -276,6 +276,40 @@
     }
     .nowrap { white-space: nowrap; }
 
+    /* Delivery Mode Segmented Toggle Switch (Group vs Individual) */
+    .mode-switch {
+      display: inline-flex;
+      background: #e2e8f0;
+      padding: 2px;
+      border-radius: 6px;
+      gap: 2px;
+    }
+    .mode-opt {
+      border: none;
+      background: transparent;
+      color: #475569;
+      font-size: 0.7rem;
+      font-weight: 600;
+      padding: 0 0.55rem;
+      height: 22px;
+      line-height: 22px;
+      border-radius: 4px;
+      cursor: pointer;
+      transition: all 0.14s ease;
+      white-space: nowrap;
+    }
+    .mode-opt:hover { color: #0f172a; }
+    .mode-opt.active-group {
+      background: #0284c7;
+      color: #ffffff;
+      box-shadow: 0 1px 2px rgba(2, 132, 199, 0.25);
+    }
+    .mode-opt.active-indiv {
+      background: #16a34a;
+      color: #ffffff;
+      box-shadow: 0 1px 2px rgba(22, 163, 74, 0.25);
+    }
+
     /* Form Controls */
     .form-group { margin-bottom: 0.65rem; }
     .form-group label {
@@ -547,6 +581,7 @@
                 <th>Status</th>
                 <th>Last Run</th>
                 <th>Last Result</th>
+                <th>Delivery</th>
                 <th>Actions</th>
               </tr>
             </thead>
@@ -557,7 +592,7 @@
 
       <div class="card">
         <div class="card-title">
-          <span>WhatsApp Report-to-Group Routing Rules</span>
+          <span>WhatsApp Report Routing Rules (Group vs Individual)</span>
           <button class="btn btn-primary btn-sm" onclick="openAddRuleModal()">+ Add Routing Rule</button>
         </div>
         <div class="table-wrap">
@@ -568,6 +603,7 @@
                 <th>Report Type</th>
                 <th>Target WhatsApp Groups / Numbers</th>
                 <th>Description</th>
+                <th>Delivery Mode</th>
                 <th>Status</th>
                 <th>Actions</th>
               </tr>
@@ -582,18 +618,12 @@
     <div id="tab-directory" class="tab-pane">
       <div class="card">
         <div class="card-title">
-          <span>Center-Wise Alert Routing (Specific Center Team Only)</span>
+          <span>Employee Directory &amp; Individual Routing Controls</span>
         </div>
         <div class="ops-toolbar">
-          <div class="ops-group" style="align-items: center; gap: 0.9rem;">
-            <label style="display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.78rem; font-weight: 600; cursor: pointer;">
-              <input type="checkbox" id="cd-fn-enabled" checked> Fiber Node &rarr; Center Team
-            </label>
-            <label style="display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.78rem; font-weight: 600; cursor: pointer;">
-              <input type="checkbox" id="cd-outage-enabled" checked> CRM Outages &rarr; Center Team
-            </label>
-            <div class="form-group" style="margin-bottom: 0; min-width: 175px;">
-              <label>Target Positions</label>
+          <div class="ops-group" style="align-items: center; gap: 0.65rem;">
+            <div class="form-group" style="margin-bottom: 0; min-width: 185px;">
+              <label>Individual Target Positions</label>
               <select id="cd-positions" class="form-control">
                 <option value="ACSO,Team Leader">ACSO + Team Leaders</option>
                 <option value="ACSO">ACSO Only</option>
@@ -612,7 +642,7 @@
           </div>
         </div>
         <div class="status-strip">
-          Tip: Each affected center receives only its own alerts. To send ONLY to center teams (without regional WhatsApp groups), click <strong>Mute</strong> on the regional rule in <em>Auto Schedule &amp; Routing</em>.
+          Use the <strong>Group | Individual</strong> toggle switch in <em>Auto Schedule &amp; Routing</em> to choose per report whether it sends to the configured WhatsApp group or individually to each affected center's team.
         </div>
       </div>
 
@@ -697,8 +727,10 @@
         <div class="form-group">
           <label>Report Type</label>
           <select id="modal-sched-type" class="form-control">
-            <option value="fiber_node_alert">Fiber Node Complaint Check</option>
-            <option value="crm_outage">CRM pending Outages Report</option>
+            <option value="adl_outage">ADL Pending Outage</option>
+            <option value="adtv_outage">ADTv Pending Outage</option>
+            <option value="adl_node_complaint">ADL Node Complaint Tracker</option>
+            <option value="adtv_node_complaint">ADTv Node Complaint Tracker</option>
           </select>
         </div>
         <div class="form-group">
@@ -753,12 +785,23 @@
         <label>Rule Name</label>
         <input type="text" id="modal-rule-name" class="form-control" placeholder="e.g. TCR Outage Dispatch">
       </div>
-      <div class="form-group">
-        <label>Report Type</label>
-        <select id="modal-rule-type" class="form-control">
-          <option value="fiber_node_alert">Fiber Node Complaint Check</option>
-          <option value="crm_outage">CRM pending Outages Report</option>
-        </select>
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.65rem;">
+        <div class="form-group">
+          <label>Report Type</label>
+          <select id="modal-rule-type" class="form-control">
+            <option value="adl_outage">ADL Pending Outage</option>
+            <option value="adtv_outage">ADTv Pending Outage</option>
+            <option value="adl_node_complaint">ADL Node Complaint Tracker</option>
+            <option value="adtv_node_complaint">ADTv Node Complaint Tracker</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Delivery Mode</label>
+          <select id="modal-rule-mode" class="form-control">
+            <option value="group">Configured WhatsApp Group</option>
+            <option value="individual">Individual (Center Team Directory)</option>
+          </select>
+        </div>
       </div>
       <div class="form-group">
         <label>Target WhatsApp Groups / Numbers</label>
@@ -1054,33 +1097,96 @@
     }
 
     // Routing & Schedules
+    const REPORT_LABELS = {
+      adl_outage: 'ADL Pending Outage',
+      adtv_outage: 'ADTv Pending Outage',
+      adl_node_complaint: 'ADL Node Complaint Tracker',
+      adtv_node_complaint: 'ADTv Node Complaint Tracker',
+      fiber_node_alert: 'Fiber Node Complaint Check',
+      crm_outage: 'CRM pending Outages Report'
+    };
     window._allSchedules = [];
     window._allRules = [];
 
+    function renderModeSwitch(kind, keyOrId, curMode) {
+      const mode = (curMode === 'individual') ? 'individual' : 'group';
+      const fnName = (kind === 'rule') ? `setRuleDispatchMode(${keyOrId},` : `setReportDispatchMode('${keyOrId}',`;
+      return `
+        <div class="mode-switch">
+          <button type="button" class="mode-opt ${mode === 'group' ? 'active-group' : ''}" onclick="${fnName} 'group')">Group</button>
+          <button type="button" class="mode-opt ${mode === 'individual' ? 'active-indiv' : ''}" onclick="${fnName} 'individual')">Individual</button>
+        </div>
+      `;
+    }
+
+    async function setReportDispatchMode(reportType, mode) {
+      const res = await fetch(`/api/reports/${encodeURIComponent(reportType)}/mode`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dispatch_mode: mode })
+      });
+      if (res.ok) {
+        await loadRoutingAndSchedules();
+        const label = REPORT_LABELS[reportType] || reportType;
+        showToastNotification(`${label}: switched to ${mode === 'individual' ? 'Individual (Center Team)' : 'Configured WhatsApp Group'}`, 'success');
+      } else {
+        showToastNotification('Failed to update delivery mode', 'danger');
+      }
+    }
+
+    async function setRuleDispatchMode(ruleId, mode) {
+      const res = await fetch(`/api/dispatch-rules/${ruleId}/mode`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dispatch_mode: mode })
+      });
+      if (res.ok) {
+        await loadRoutingAndSchedules();
+        showToastNotification(`Routing rule #${ruleId} set to ${mode === 'individual' ? 'Individual (Center Team)' : 'Configured Group'}`, 'success');
+      } else {
+        showToastNotification('Failed to update delivery mode', 'danger');
+      }
+    }
+
     async function loadRoutingAndSchedules() {
-      // Load Schedules
-      const resSched = await fetch('/api/schedules');
+      // Load Rules first so schedule table can reflect each report's delivery mode
+      const [resSched, resRules] = await Promise.all([
+        fetch('/api/schedules'),
+        fetch('/api/dispatch-rules')
+      ]);
       const schedules = await resSched.json();
+      const rules = await resRules.json();
       window._allSchedules = schedules;
+      window._allRules = rules;
+
+      const modeByType = {};
+      rules.forEach(r => {
+        if (!modeByType[r.report_type] || r.dispatch_mode === 'individual') {
+          modeByType[r.report_type] = r.dispatch_mode || 'group';
+        }
+      });
+
       const tbodySched = document.querySelector('#table-schedules tbody');
       tbodySched.innerHTML = schedules.map(s => {
         const st = s.start_time || '00:00';
         const et = s.end_time || '23:59';
         const isAllDay = (st === '00:00' && (et === '23:59' || et === '24:00'));
-        const hoursBadge = isAllDay 
-          ? '<span class="badge badge-success">24/7 All Day</span>' 
+        const hoursBadge = isAllDay
+          ? '<span class="badge badge-success">24/7 All Day</span>'
           : `<span class="badge badge-warning" style="font-family: 'JetBrains Mono', monospace;">${st} - ${et}</span>`;
+        const curMode = modeByType[s.report_type] || 'group';
 
         return `
         <tr>
           <td class="nowrap">#${s.id}</td>
-          <td><strong>${s.label}</strong></td>
+          <td class="nowrap"><strong>${s.label || REPORT_LABELS[s.report_type] || s.report_type}</strong></td>
           <td class="nowrap"><span class="code-pill">${s.report_type}</span></td>
           <td class="nowrap">${s.interval_minutes} mins</td>
           <td class="nowrap">${hoursBadge}</td>
           <td class="nowrap"><span class="badge ${s.is_enabled ? 'badge-success' : 'badge-danger'}">${s.is_enabled ? 'ENABLED' : 'PAUSED'}</span></td>
           <td class="nowrap">${s.last_run || 'Never'}</td>
-          <td style="max-width: 220px; font-size: 0.74rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${s.last_status || ''}">${s.last_status || '-'}</td>
+          <td style="max-width: 210px; font-size: 0.74rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${s.last_status || ''}">${s.last_status || '-'}</td>
+          <td class="nowrap">${renderModeSwitch('report', s.report_type, curMode)}</td>
           <td class="nowrap">
             <div style="display: flex; gap: 0.28rem;">
               <button class="btn btn-primary btn-sm btn-run-now" id="btn-run-${s.id}" onclick="runScheduleNowById(this, ${s.id}, '${s.report_type}')">Run Now</button>
@@ -1092,17 +1198,19 @@
         </tr>
       `}).join('');
 
-      // Load Rules
-      const resRules = await fetch('/api/dispatch-rules');
-      const rules = await resRules.json();
-      window._allRules = rules;
       const tbodyRules = document.querySelector('#table-rules tbody');
-      tbodyRules.innerHTML = rules.map(r => `
+      tbodyRules.innerHTML = rules.map(r => {
+        const mode = r.dispatch_mode || 'group';
+        const targetDisplay = (mode === 'individual')
+          ? `<span class="badge badge-success">Individual &rarr; Center Team</span> <small style="color: var(--text-muted); margin-left: 4px;">(Group saved: ${r.target_recipients || '-'})</small>`
+          : (r.target_recipients || '-');
+        return `
         <tr>
-          <td><strong>${r.rule_name}</strong></td>
+          <td class="nowrap"><strong>${r.rule_name}</strong></td>
           <td class="nowrap"><span class="code-pill">${r.report_type}</span></td>
-          <td>${r.target_recipients}</td>
+          <td>${targetDisplay}</td>
           <td><small style="color: var(--text-muted);">${r.description || '-'}</small></td>
+          <td class="nowrap">${renderModeSwitch('rule', r.id, mode)}</td>
           <td class="nowrap"><span class="badge ${r.is_enabled ? 'badge-success' : 'badge-danger'}">${r.is_enabled ? 'ACTIVE' : 'MUTED'}</span></td>
           <td class="nowrap">
             <div style="display: flex; gap: 0.28rem;">
@@ -1112,7 +1220,7 @@
             </div>
           </td>
         </tr>
-      `).join('');
+      `}).join('');
     }
 
     // Toast Notification System
@@ -1208,15 +1316,14 @@
         statusCell.innerHTML = `<span class="badge badge-warning" style="animation: pulse 1.2s infinite;">⏳ Executing cycle...</span>`;
       }
 
-      const taskName = (reportType === 'fiber_node_alert') ? 'Fiber Node Complaint Check' : 'CRM pending Outages Report';
+      const taskName = REPORT_LABELS[reportType] || reportType;
       showToastNotification(`Executing ${taskName}... Connecting to CRM, downloading fresh data & dispatching. Please wait (~20-40s)...`, 'info');
 
-      const url = (reportType === 'fiber_node_alert') ? '/api/fiber-node/run-now' : '/api/crm-outage/run-now';
       try {
-        const res = await fetch(url, {
+        const res = await fetch('/api/reports/run-now', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ send_whatsapp: true, download_fresh: true })
+          body: JSON.stringify({ report_type: reportType, send_whatsapp: true, download_fresh: true })
         });
         const data = await res.json();
         await loadRoutingAndSchedules();
@@ -1253,7 +1360,7 @@
       document.getElementById('modal-sched-id').value = '';
       document.getElementById('modal-sched-title').innerText = 'Add New Interval Schedule';
       document.getElementById('modal-sched-label').value = '';
-      document.getElementById('modal-sched-type').value = 'fiber_node_alert';
+      document.getElementById('modal-sched-type').value = 'adl_node_complaint';
       document.getElementById('modal-sched-interval').value = '45';
       document.getElementById('modal-sched-start').value = '08:00';
       document.getElementById('modal-sched-end').value = '22:00';
@@ -1267,7 +1374,7 @@
       document.getElementById('modal-sched-id').value = s.id;
       document.getElementById('modal-sched-title').innerText = `Edit Interval Schedule #${s.id}`;
       document.getElementById('modal-sched-label').value = s.label || '';
-      document.getElementById('modal-sched-type').value = s.report_type || 'fiber_node_alert';
+      document.getElementById('modal-sched-type').value = s.report_type || 'adl_node_complaint';
       document.getElementById('modal-sched-interval').value = s.interval_minutes || 45;
       document.getElementById('modal-sched-start').value = s.start_time || '00:00';
       document.getElementById('modal-sched-end').value = s.end_time || '23:59';
@@ -1328,7 +1435,8 @@
       document.getElementById('modal-rule-id').value = '';
       document.getElementById('modal-rule-title').innerText = 'Add Dispatch Routing Rule';
       document.getElementById('modal-rule-name').value = '';
-      document.getElementById('modal-rule-type').value = 'fiber_node_alert';
+      document.getElementById('modal-rule-type').value = 'adl_node_complaint';
+      document.getElementById('modal-rule-mode').value = 'group';
       document.getElementById('modal-rule-targets').value = '';
       document.getElementById('modal-rule-desc').value = '';
       document.getElementById('modal-rule').classList.add('active');
@@ -1340,7 +1448,8 @@
       document.getElementById('modal-rule-id').value = r.id;
       document.getElementById('modal-rule-title').innerText = `Edit Routing Rule #${r.id}`;
       document.getElementById('modal-rule-name').value = r.rule_name || '';
-      document.getElementById('modal-rule-type').value = r.report_type || 'fiber_node_alert';
+      document.getElementById('modal-rule-type').value = r.report_type || 'adl_node_complaint';
+      document.getElementById('modal-rule-mode').value = r.dispatch_mode || 'group';
       document.getElementById('modal-rule-targets').value = r.target_recipients || '';
       document.getElementById('modal-rule-desc').value = r.description || '';
       document.getElementById('modal-rule').classList.add('active');
@@ -1352,13 +1461,16 @@
 
     async function submitAddRule() {
       const ruleId = document.getElementById('modal-rule-id').value;
+      const mode = document.getElementById('modal-rule-mode').value || 'group';
+      const targets = document.getElementById('modal-rule-targets').value.trim();
       const payload = {
         rule_name: document.getElementById('modal-rule-name').value.trim(),
         report_type: document.getElementById('modal-rule-type').value,
-        target_recipients: document.getElementById('modal-rule-targets').value.trim(),
+        target_recipients: targets || (mode === 'individual' ? 'Center Team Directory' : ''),
+        dispatch_mode: mode,
         description: document.getElementById('modal-rule-desc').value.trim()
       };
-      if (!payload.rule_name || !payload.target_recipients) return alert('Rule Name and Targets are required');
+      if (!payload.rule_name || (mode === 'group' && !targets)) return alert('Rule Name and Targets are required');
 
       if (ruleId) {
         await fetch(`/api/dispatch-rules/${ruleId}`, {
@@ -1456,8 +1568,6 @@
         const data = await res.json();
         window._allEmployees = data.employees || [];
         const st = data.settings || {};
-        document.getElementById('cd-fn-enabled').checked = !!st.fiber_node_enabled;
-        document.getElementById('cd-outage-enabled').checked = !!st.crm_outage_enabled;
         const posSel = document.getElementById('cd-positions');
         if (st.positions) {
           const exists = Array.from(posSel.options).some(o => o.value === st.positions);
@@ -1513,8 +1623,6 @@
 
     async function saveCenterDispatchSettings() {
       const payload = {
-        fiber_node_enabled: document.getElementById('cd-fn-enabled').checked,
-        crm_outage_enabled: document.getElementById('cd-outage-enabled').checked,
         positions: document.getElementById('cd-positions').value,
       };
       const res = await fetch('/api/directory/settings', {
@@ -1523,9 +1631,9 @@
         body: JSON.stringify(payload),
       });
       if (res.ok) {
-        showToastNotification('Center-wise dispatch settings saved!', 'success');
+        showToastNotification('Individual target positions saved!', 'success');
       } else {
-        showToastNotification('Failed to save center dispatch settings', 'danger');
+        showToastNotification('Failed to save target positions', 'danger');
       }
     }
 

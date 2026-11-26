@@ -59,10 +59,36 @@ _cycle_lock = asyncio.Lock()
 
 # Cooldown Tracker for Manual Runs (Prevents rapid-click spam)
 _last_manual_runs: Dict[str, float] = {
+    "adl_outage": 0.0,
+    "adtv_outage": 0.0,
+    "adl_node_complaint": 0.0,
+    "adtv_node_complaint": 0.0,
     "fiber_node_alert": 0.0,
     "crm_outage": 0.0,
 }
 MANUAL_RUN_COOLDOWN_SECONDS = 60
+
+
+def _execute_report_type(
+    rpt_type: str,
+    region_id: str = DEFAULT_REGION_ID,
+    download_fresh: bool = True,
+    send_whatsapp: bool = True,
+) -> Dict[str, Any]:
+    """Routes each of the 4 independent report types (plus legacy aliases) to its engine."""
+    if rpt_type == "adl_outage":
+        return execute_crm_outages_cycle(region_id=region_id, download_fresh=download_fresh, send_whatsapp=send_whatsapp, division_filter="ADL")
+    if rpt_type == "adtv_outage":
+        return execute_crm_outages_cycle(region_id=region_id, download_fresh=download_fresh, send_whatsapp=send_whatsapp, division_filter="ADTv")
+    if rpt_type == "adl_node_complaint":
+        return execute_fiber_node_alert_cycle(region_id=region_id, download_fresh=download_fresh, send_whatsapp=send_whatsapp, division_filter="ADL")
+    if rpt_type == "adtv_node_complaint":
+        return execute_fiber_node_alert_cycle(region_id=region_id, download_fresh=download_fresh, send_whatsapp=send_whatsapp, division_filter="ADTv")
+    if rpt_type == "fiber_node_alert":
+        return execute_fiber_node_alert_cycle(region_id=region_id, download_fresh=download_fresh, send_whatsapp=send_whatsapp)
+    if rpt_type == "crm_outage":
+        return execute_crm_outages_cycle(region_id=region_id, download_fresh=download_fresh, send_whatsapp=send_whatsapp)
+    return {"status": "UNKNOWN_TYPE"}
 
 # Automatic retry after a failed / interrupted scheduled dispatch
 SCHEDULER_RETRY_MINUTES = 5
@@ -205,22 +231,13 @@ async def background_scheduler_loop():
                         print(f"\n[Scheduler] Due trigger reached for '{sched.get('label', rpt_type)}'{tag} (Interval: {interval}m, Hours: {start_time}-{end_time})!")
                         _mark_inflight(sched_id)
                         try:
-                            if rpt_type == "fiber_node_alert":
-                                res = await asyncio.to_thread(
-                                    execute_fiber_node_alert_cycle,
-                                    region_id=sched.get("region_id", DEFAULT_REGION_ID),
-                                    download_fresh=True,
-                                    send_whatsapp=True,
-                                )
-                            elif rpt_type == "crm_outage":
-                                res = await asyncio.to_thread(
-                                    execute_crm_outages_cycle,
-                                    region_id=sched.get("region_id", DEFAULT_REGION_ID),
-                                    download_fresh=True,
-                                    send_whatsapp=True,
-                                )
-                            else:
-                                res = {"status": "UNKNOWN_TYPE"}
+                            res = await asyncio.to_thread(
+                                _execute_report_type,
+                                rpt_type,
+                                sched.get("region_id", DEFAULT_REGION_ID),
+                                True,
+                                True,
+                            )
 
                             status_str = _result_status_text(res)
                             db_manager.update_schedule_last_run(sched_id, status=status_str)
@@ -279,13 +296,18 @@ class DispatchRulePayload(BaseModel):
     report_type: str
     target_recipients: str
     description: Optional[str] = ""
+    dispatch_mode: Optional[str] = "group"
     is_enabled: Optional[int] = 1
+
+
+class DispatchModePayload(BaseModel):
+    dispatch_mode: str
 
 
 class SchedulePayload(BaseModel):
     interval_minutes: int
     label: str
-    report_type: Optional[str] = "fiber_node_alert"
+    report_type: Optional[str] = "adl_node_complaint"
     region_id: Optional[str] = DEFAULT_REGION_ID
     start_time: Optional[str] = "00:00"
     end_time: Optional[str] = "23:59"
@@ -294,6 +316,12 @@ class SchedulePayload(BaseModel):
 
 class TestSendPayload(BaseModel):
     target: str
+
+
+class ReportRunPayload(BaseModel):
+    report_type: str
+    send_whatsapp: Optional[bool] = True
+    download_fresh: Optional[bool] = True
 
 
 class EmployeeEntryPayload(BaseModel):
@@ -311,8 +339,8 @@ class EmployeeEntryPayload(BaseModel):
 
 
 class CenterDispatchSettingsPayload(BaseModel):
-    fiber_node_enabled: bool
-    crm_outage_enabled: bool
+    fiber_node_enabled: Optional[bool] = None
+    crm_outage_enabled: Optional[bool] = None
     positions: str
 
 
@@ -439,7 +467,7 @@ async def run_fiber_node_now(request: Request):
             _last_manual_runs["fiber_node_alert"] = time.time()
             status_str = _result_status_text(res)
             for s in db_manager.get_schedule_times():
-                if s.get("report_type") == "fiber_node_alert":
+                if s.get("report_type") in ("fiber_node_alert", "adl_node_complaint", "adtv_node_complaint"):
                     db_manager.update_schedule_last_run(s["id"], status=status_str)
                     if not status_str.startswith("ERROR"):
                         _schedule_retry(s["id"], 0, failed=False)
@@ -448,7 +476,7 @@ async def run_fiber_node_now(request: Request):
         err_msg = str(e)
         print(f"[Run Now Error] Fiber Node: {err_msg}")
         for s in db_manager.get_schedule_times():
-            if s.get("report_type") == "fiber_node_alert":
+            if s.get("report_type") in ("fiber_node_alert", "adl_node_complaint", "adtv_node_complaint"):
                 db_manager.update_schedule_last_run(s["id"], status=f"ERROR: {err_msg}")
         return {"status": "ERROR", "error": err_msg}
 
@@ -544,7 +572,7 @@ async def run_crm_outage_now(request: Request):
             _last_manual_runs["crm_outage"] = time.time()
             status_str = _result_status_text(res)
             for s in db_manager.get_schedule_times():
-                if s.get("report_type") == "crm_outage":
+                if s.get("report_type") in ("crm_outage", "adl_outage", "adtv_outage"):
                     db_manager.update_schedule_last_run(s["id"], status=status_str)
                     if not status_str.startswith("ERROR"):
                         _schedule_retry(s["id"], 0, failed=False)
@@ -553,7 +581,7 @@ async def run_crm_outage_now(request: Request):
         err_msg = str(e)
         print(f"[Run Now Error] CRM Outage: {err_msg}")
         for s in db_manager.get_schedule_times():
-            if s.get("report_type") == "crm_outage":
+            if s.get("report_type") in ("crm_outage", "adl_outage", "adtv_outage"):
                 db_manager.update_schedule_last_run(s["id"], status=f"ERROR: {err_msg}")
         return {"status": "ERROR", "error": err_msg}
 
@@ -571,6 +599,51 @@ async def send_crm_outage_to_phone(payload: TestSendPayload):
     )
 
 
+@app.post("/api/reports/run-now")
+async def run_single_report_now(payload: ReportRunPayload):
+    rpt_type = payload.report_type.strip()
+    cd = check_manual_cooldown(rpt_type)
+    if cd:
+        return cd
+
+    if _cycle_lock.locked():
+        return {
+            "status": "BUSY",
+            "message": "A cycle is already running in the background. Please wait for it to finish.",
+        }
+
+    try:
+        async with _cycle_lock:
+            res = await asyncio.to_thread(
+                _execute_report_type,
+                rpt_type,
+                DEFAULT_REGION_ID,
+                bool(payload.download_fresh),
+                bool(payload.send_whatsapp),
+            )
+            _last_manual_runs[rpt_type] = time.time()
+            status_str = _result_status_text(res)
+            for s in db_manager.get_schedule_times():
+                if s.get("report_type") == rpt_type:
+                    db_manager.update_schedule_last_run(s["id"], status=status_str)
+                    if not status_str.startswith("ERROR"):
+                        _schedule_retry(s["id"], 0, failed=False)
+        return res
+    except Exception as e:
+        err_msg = str(e)
+        print(f"[Run Now Error] {rpt_type}: {err_msg}")
+        for s in db_manager.get_schedule_times():
+            if s.get("report_type") == rpt_type:
+                db_manager.update_schedule_last_run(s["id"], status=f"ERROR: {err_msg}")
+        return {"status": "ERROR", "error": err_msg}
+
+
+@app.post("/api/reports/{report_type}/mode")
+def set_report_mode(report_type: str, payload: DispatchModePayload):
+    mode = db_manager.set_report_dispatch_mode(report_type, payload.dispatch_mode)
+    return {"status": "OK", "report_type": report_type, "dispatch_mode": mode}
+
+
 # --- 3. Dispatch Rules Endpoints ---
 
 @app.get("/api/dispatch-rules")
@@ -586,6 +659,7 @@ def create_rule(payload: DispatchRulePayload):
         report_type=payload.report_type,
         target_recipients=payload.target_recipients,
         description=payload.description or "",
+        dispatch_mode=payload.dispatch_mode or "group",
     )
     return {"status": "OK", "rule_id": rule_id}
 
@@ -599,8 +673,15 @@ def edit_rule(rule_id: int, payload: DispatchRulePayload):
         target_recipients=payload.target_recipients,
         description=payload.description or "",
         is_enabled=payload.is_enabled if payload.is_enabled is not None else 1,
+        dispatch_mode=payload.dispatch_mode,
     )
     return {"status": "OK"}
+
+
+@app.post("/api/dispatch-rules/{rule_id}/mode")
+def set_rule_mode(rule_id: int, payload: DispatchModePayload):
+    mode = db_manager.set_dispatch_rule_mode(rule_id, payload.dispatch_mode)
+    return {"status": "OK", "id": rule_id, "dispatch_mode": mode}
 
 
 @app.post("/api/dispatch-rules/{rule_id}/toggle")
@@ -744,9 +825,10 @@ def api_delete_directory_entry(entry_id: int):
 
 @app.post("/api/directory/settings")
 def api_update_directory_settings(payload: CenterDispatchSettingsPayload):
+    cur = db_manager.get_center_dispatch_settings()
     updated = db_manager.update_center_dispatch_settings(
-        fiber_node_enabled=payload.fiber_node_enabled,
-        crm_outage_enabled=payload.crm_outage_enabled,
+        fiber_node_enabled=cur["fiber_node_enabled"] if payload.fiber_node_enabled is None else payload.fiber_node_enabled,
+        crm_outage_enabled=cur["crm_outage_enabled"] if payload.crm_outage_enabled is None else payload.crm_outage_enabled,
         positions=payload.positions,
     )
     return {"status": "OK", "settings": updated}
