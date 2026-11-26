@@ -278,6 +278,10 @@ async def run_fiber_node_now(request: Request):
             download_fresh=download_fresh,
             send_whatsapp=send_wa,
         )
+        status_str = res.get("status", "OK")
+        for s in db_manager.get_schedule_times():
+            if s.get("report_type") == "fiber_node_alert":
+                db_manager.update_schedule_last_run(s["id"], status=status_str)
     return res
 
 
@@ -363,6 +367,10 @@ async def run_crm_outage_now(request: Request):
             download_fresh=download_fresh,
             send_whatsapp=send_wa,
         )
+        status_str = res.get("status", "OK")
+        for s in db_manager.get_schedule_times():
+            if s.get("report_type") == "crm_outage":
+                db_manager.update_schedule_last_run(s["id"], status=status_str)
     return res
 
 

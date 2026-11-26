@@ -857,6 +857,7 @@
           <td style="max-width: 250px; font-size: 0.8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${s.last_status || ''}">${s.last_status || '-'}</td>
           <td>
             <div style="display: flex; gap: 0.35rem;">
+              <button class="btn btn-primary btn-sm" onclick="runScheduleNowById(${s.id}, '${s.report_type}')">Run Now</button>
               <button class="btn btn-secondary btn-sm" onclick="openEditScheduleModalById(${s.id})">Edit</button>
               <button class="btn btn-secondary btn-sm" onclick="toggleSchedule(${s.id})">${s.is_enabled ? 'Pause' : 'Enable'}</button>
               <button class="btn btn-danger btn-sm" onclick="deleteSchedule(${s.id})">Delete</button>
@@ -889,6 +890,24 @@
     }
 
     // Schedule Operations
+    async function runScheduleNowById(id, reportType) {
+      const url = (reportType === 'fiber_node_alert') ? '/api/fiber-node/run-now' : '/api/crm-outage/run-now';
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ send_whatsapp: true, download_fresh: true })
+        });
+        const data = await res.json();
+        await loadRoutingAndSchedules();
+        loadFiberNodePreview();
+        loadCrmOutagePreview();
+        alert(`Executed successfully! Status: ${data.status}`);
+      } catch (e) {
+        alert('Execution Error: ' + e.message);
+      }
+    }
+
     function openAddScheduleModal() {
       document.getElementById('modal-sched-id').value = '';
       document.getElementById('modal-sched-title').innerText = 'Add New Interval Schedule';
