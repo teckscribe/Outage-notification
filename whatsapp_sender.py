@@ -224,11 +224,14 @@ def send_via_whatsapp_web(
     recipients: List[str],
     follow_up_text: str = "",
     follow_up_texts: Optional[List[str]] = None,
+    recipient_texts_map: Optional[Dict[str, List[str]]] = None,
+    delivered_out: Optional[List[str]] = None,
 ) -> bool:
     """
     Sends report image(s) to phone numbers or group names via WhatsApp Web using Playwright.
     Uses a persistent browser session so login credentials remain active across runs.
     Guarantees thread-safe access with DISPATCH_LOCK and automatic stale lock cleanup.
+    Supports per-recipient custom text messages via recipient_texts_map in a single browser session.
     """
     # Prevent concurrent instances from colliding on the same Chromium profile
     if not DISPATCH_LOCK.acquire(blocking=True, timeout=300):
@@ -246,7 +249,11 @@ def send_via_whatsapp_web(
         else:
             file_paths = [str(Path(image_input).resolve())] if (image_input and Path(image_input).exists()) else []
 
-        has_text = bool(follow_up_texts or (follow_up_text and follow_up_text.strip()))
+        has_text = bool(
+            follow_up_texts
+            or (follow_up_text and follow_up_text.strip())
+            or (recipient_texts_map and any(recipient_texts_map.values()))
+        )
         if not file_paths and not has_text:
             print(f"[WhatsApp Web] [!] No valid image files or text messages provided to send: {image_input}")
             return False
@@ -584,7 +591,10 @@ def send_via_whatsapp_web(
                         print(f"[WhatsApp Web] [SUCCESS] All {photos_sent} standalone report(s) delivered to: {target}!")
                     else:
                         # Pure text message dispatch (no image attached)
-                        text_list = follow_up_texts if follow_up_texts else ([follow_up_text] if (follow_up_text and follow_up_text.strip()) else [])
+                        if recipient_texts_map is not None:
+                            text_list = recipient_texts_map.get(recipient) or recipient_texts_map.get(target) or []
+                        else:
+                            text_list = follow_up_texts if follow_up_texts else ([follow_up_text] if (follow_up_text and follow_up_text.strip()) else [])
                         texts_sent = 0
                         for msg in text_list:
                             clean_m = str(msg or "").strip()
@@ -613,6 +623,9 @@ def send_via_whatsapp_web(
             if sys.platform == "win32":
                 time.sleep(1.5)
             cleanup_stale_locks(session_dir)
+
+        if delivered_out is not None:
+            delivered_out.extend(delivered_recipients)
 
         return len(delivered_recipients) > 0
 
@@ -891,3 +904,80 @@ def send_whatsapp_text_messages(
     if ok:
         mark_sent(valid_msgs, recipients)
     return ok
+
+
+def send_personalized_whatsapp_messages(
+    recipient_messages_map: Dict[str, List[str]],
+) -> Dict[str, Any]:
+    """
+    Dispatches tailored text alerts per recipient (e.g. groups get full report while each
+    center team member receives only their center's alerts) in a single batched session.
+    """
+    clean_map: Dict[str, List[str]] = {}
+    for rcpt, msgs in (recipient_messages_map or {}).items():
+        key = str(rcpt or "").strip()
+        valid = [str(m).strip() for m in (msgs or []) if str(m or "").strip()]
+        if key and valid:
+            clean_map[key] = valid
+
+    if not clean_map:
+        return {"ok": False, "delivered": 0, "total": 0, "suppressed": 0, "failed_recipients": []}
+
+    pending: Dict[str, List[str]] = {}
+    suppressed = 0
+    for rcpt, msgs in clean_map.items():
+        if is_duplicate_send(msgs, [rcpt]):
+            print(f"[WhatsApp] [NOTICE] Duplicate message suppressed for {rcpt} (within {MESSAGE_DEDUPLICATION_WINDOW_SECONDS}s cooldown).")
+            suppressed += 1
+        else:
+            pending[rcpt] = msgs
+
+    if not pending:
+        return {
+            "ok": suppressed > 0,
+            "delivered": 0,
+            "total": len(clean_map),
+            "suppressed": suppressed,
+            "failed_recipients": [],
+        }
+
+    delivered: List[str] = []
+
+    # 1. Try local WhatsApp Bot HTTP service first if online
+    if WHATSAPP_BOT_URL and is_bot_online(WHATSAPP_BOT_URL):
+        remaining: Dict[str, List[str]] = {}
+        for rcpt, msgs in pending.items():
+            try:
+                if send_via_whatsapp_bot([], [rcpt], follow_up_texts=msgs):
+                    delivered.append(rcpt)
+                    mark_sent(msgs, [rcpt])
+                else:
+                    remaining[rcpt] = msgs
+            except Exception as e_bot:
+                print(f"[WhatsApp] WhatsApp Bot error for {rcpt}: {e_bot}")
+                remaining[rcpt] = msgs
+        pending = remaining
+
+    # 2. Batch any remaining recipients in a single Playwright Chromium session
+    if pending:
+        web_delivered: List[str] = []
+        send_via_whatsapp_web(
+            [],
+            list(pending.keys()),
+            recipient_texts_map=pending,
+            delivered_out=web_delivered,
+        )
+        for rcpt in web_delivered:
+            if rcpt not in delivered:
+                delivered.append(rcpt)
+            if rcpt in pending:
+                mark_sent(pending[rcpt], [rcpt])
+
+    failed = [r for r in pending.keys() if r not in delivered]
+    return {
+        "ok": (len(delivered) + suppressed) > 0,
+        "delivered": len(delivered),
+        "total": len(clean_map),
+        "suppressed": suppressed,
+        "failed_recipients": failed,
+    }

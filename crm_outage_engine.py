@@ -35,7 +35,7 @@ from config import (
     TARGET_REGION,
 )
 from crm_downloader import download_pending_outages, get_latest_local_outages
-from whatsapp_sender import flash_report_image, send_whatsapp_text_messages
+from whatsapp_sender import flash_report_image, send_personalized_whatsapp_messages, send_whatsapp_text_messages
 
 
 def clean_center_name(raw_val: Any) -> str:
@@ -261,6 +261,50 @@ def format_crm_outages_whatsapp_message(
     if not msgs:
         return "All Normal (No pending outages in CRM)."
     return "\n\n────────────────────────────\n\n".join(msgs)
+
+
+def build_center_crm_outage_messages(
+    analysis: Dict[str, Any],
+    region_id: str = DEFAULT_REGION_ID,
+) -> Dict[str, List[str]]:
+    """
+    Maps each center's pending CRM outages to its active directory team members'
+    WhatsApp numbers so each member receives only their center(s)'s outages.
+    """
+    per_phone: Dict[str, Dict[str, Any]] = {}
+
+    def _assign(service_key: str, outage_items: List[Dict[str, Any]]):
+        for o in outage_items:
+            center = o.get("center", "")
+            raw_c = o.get("raw_center", "")
+            oid = str(o.get("outage_id", "")).strip()
+            recipients = db_manager.get_recipients_for_center([center, raw_c], region_id=region_id)
+            for emp in recipients:
+                phone = emp.get("phone", "")
+                if not phone:
+                    continue
+                bucket = per_phone.setdefault(phone, {"adl": [], "adtv": [], "seen_adl": set(), "seen_adtv": set()})
+                seen_key = f"seen_{service_key}"
+                dedup_token = (center, oid)
+                if dedup_token not in bucket[seen_key]:
+                    bucket[seen_key].add(dedup_token)
+                    bucket[service_key].append(o)
+
+    _assign("adl", analysis.get("adl_outages", []))
+    _assign("adtv", analysis.get("adtv_outages", []))
+
+    result: Dict[str, List[str]] = {}
+    for phone, bucket in per_phone.items():
+        msgs: List[str] = []
+        adl_msg = build_crm_outage_service_message("ADL", bucket["adl"])
+        if adl_msg:
+            msgs.append(adl_msg)
+        adtv_msg = build_crm_outage_service_message("ADTv", bucket["adtv"])
+        if adtv_msg:
+            msgs.append(adtv_msg)
+        if msgs:
+            result[phone] = msgs
+    return result
 
 
 def build_outage_table_html(
@@ -530,30 +574,55 @@ def execute_crm_outages_cycle(
     if send_whatsapp:
         rules = db_manager.get_dispatch_rules(region_id, report_type="crm_outage")
         enabled_rules = [r for r in rules if r.get("is_enabled", 1) == 1]
-        all_targets: List[str] = []
+        group_targets: List[str] = []
         for r in enabled_rules:
             for t in str(r.get("target_recipients", "")).split(","):
                 clean_t = t.strip()
-                if clean_t and clean_t not in all_targets:
-                    all_targets.append(clean_t)
+                if clean_t and clean_t not in group_targets:
+                    group_targets.append(clean_t)
 
-        if all_targets:
-            if outage_messages:
-                print(f"  [+] Dispatched {len(outage_messages)} separate outage alert(s) to {len(all_targets)} recipient(s) (no image sent)...")
-                dispatch_ok = bool(send_whatsapp_text_messages(
-                    outage_messages,
-                    target_recipients=all_targets,
-                ))
-                if dispatch_ok:
-                    dispatch_status = f"SENT {len(outage_messages)} text message(s) to {len(all_targets)} recipient(s)"
-                else:
-                    dispatch_status = f"FAILED to deliver {len(outage_messages)} text message(s) to {len(all_targets)} recipient(s) (check WhatsApp session / logs)"
-            else:
-                dispatch_status = "CLEAN (No pending outages; alert suppressed)"
-                print("  [+] No pending outages in CRM. Alert dispatch suppressed.")
+        cd_settings = db_manager.get_center_dispatch_settings()
+        center_map: Dict[str, List[str]] = (
+            build_center_crm_outage_messages(analysis, region_id=region_id)
+            if (cd_settings.get("crm_outage_enabled") and outage_messages)
+            else {}
+        )
+
+        if not outage_messages:
+            dispatch_status = "CLEAN (No pending outages; alert suppressed)"
+            print("  [+] No pending outages in CRM. Alert dispatch suppressed.")
         else:
-            dispatch_status = "NO_TARGETS (No enabled dispatch rules for crm_outage)"
-            print("  [!] Notice: No target recipients configured in dispatch rules.")
+            dispatch_map: Dict[str, List[str]] = {}
+            for grp in group_targets:
+                dispatch_map[grp] = outage_messages
+            for phone, msgs in center_map.items():
+                if phone not in dispatch_map:
+                    dispatch_map[phone] = msgs
+
+            if dispatch_map:
+                print(
+                    f"  [+] Dispatching CRM Outage alerts to {len(group_targets)} group target(s) "
+                    f"and {len(center_map)} center team member(s) (no image sent)..."
+                )
+                send_res = send_personalized_whatsapp_messages(dispatch_map)
+                dispatch_ok = bool(send_res.get("ok"))
+                failed = send_res.get("failed_recipients", [])
+                if dispatch_ok:
+                    parts = []
+                    if group_targets:
+                        parts.append(f"{len(group_targets)} group(s)")
+                    if center_map:
+                        parts.append(f"{len(center_map)} center member(s)")
+                    suffix = f" ({len(failed)} failed)" if failed else ""
+                    dispatch_status = f"SENT to {' + '.join(parts)}{suffix}"
+                else:
+                    dispatch_status = (
+                        f"FAILED to deliver CRM Outages alert to {len(dispatch_map)} target(s) "
+                        "(check WhatsApp session / logs)"
+                    )
+            else:
+                dispatch_status = "NO_TARGETS (No enabled dispatch rules or matching center team members)"
+                print("  [!] Notice: No target groups or center team recipients configured.")
 
     # Cache latest messages for web dashboard
     try:

@@ -36,7 +36,7 @@ from config import (
     TARGET_REGION,
 )
 from crm_downloader import download_pending_tickets, get_latest_local_tickets
-from whatsapp_sender import flash_report_image, send_whatsapp_text_messages
+from whatsapp_sender import flash_report_image, send_personalized_whatsapp_messages, send_whatsapp_text_messages
 
 
 def clean_center_name(raw_val: Any) -> str:
@@ -234,6 +234,49 @@ def format_fiber_node_whatsapp_message(
     if not msgs:
         return "All Nodes Normal (No pending tickets exceeding thresholds)."
     return "\n\n────────────────────────────\n\n".join(msgs)
+
+
+def build_center_fiber_node_messages(
+    analysis: Dict[str, Any],
+    adl_thresh: int = 3,
+    adtv_thresh: int = 5,
+    region_id: str = DEFAULT_REGION_ID,
+) -> Dict[str, List[str]]:
+    """
+    Maps each affected center's breached Fiber Nodes to its active directory team members'
+    WhatsApp numbers so each member receives only their center(s)'s alerts.
+    """
+    per_phone: Dict[str, Dict[str, Any]] = {}
+
+    def _assign(service_key: str, grouped_centers: List[Tuple[str, List[Dict[str, Any]]]]):
+        for center, nodes in grouped_centers:
+            raw_c = nodes[0].get("raw_center", "") if nodes else ""
+            recipients = db_manager.get_recipients_for_center([center, raw_c], region_id=region_id)
+            for emp in recipients:
+                phone = emp.get("phone", "")
+                if not phone:
+                    continue
+                bucket = per_phone.setdefault(phone, {"adl": [], "adtv": [], "seen_adl": set(), "seen_adtv": set()})
+                seen_key = f"seen_{service_key}"
+                if center not in bucket[seen_key]:
+                    bucket[seen_key].add(center)
+                    bucket[service_key].append((center, nodes))
+
+    _assign("adl", analysis.get("adl_grouped_centers", []))
+    _assign("adtv", analysis.get("adtv_grouped_centers", []))
+
+    result: Dict[str, List[str]] = {}
+    for phone, bucket in per_phone.items():
+        msgs: List[str] = []
+        adl_msg = build_fiber_node_service_message("ADL", adl_thresh, bucket["adl"])
+        if adl_msg:
+            msgs.append(adl_msg)
+        adtv_msg = build_fiber_node_service_message("ADTv", adtv_thresh, bucket["adtv"])
+        if adtv_msg:
+            msgs.append(adtv_msg)
+        if msgs:
+            result[phone] = msgs
+    return result
 
 
 def build_node_table_html(
@@ -526,30 +569,60 @@ def execute_fiber_node_alert_cycle(
     if send_whatsapp:
         rules = db_manager.get_dispatch_rules(region_id, report_type="fiber_node_alert")
         enabled_rules = [r for r in rules if r.get("is_enabled", 1) == 1]
-        all_targets: List[str] = []
+        group_targets: List[str] = []
         for r in enabled_rules:
             for t in str(r.get("target_recipients", "")).split(","):
                 clean_t = t.strip()
-                if clean_t and clean_t not in all_targets:
-                    all_targets.append(clean_t)
+                if clean_t and clean_t not in group_targets:
+                    group_targets.append(clean_t)
 
-        if all_targets:
-            if alert_messages:
-                print(f"  [+] Dispatched {len(alert_messages)} separate text alert(s) to {len(all_targets)} recipient(s) (no image sent)...")
-                dispatch_ok = bool(send_whatsapp_text_messages(
-                    alert_messages,
-                    target_recipients=all_targets,
-                ))
-                if dispatch_ok:
-                    dispatch_status = f"SENT {len(alert_messages)} text message(s) to {len(all_targets)} recipient(s)"
-                else:
-                    dispatch_status = f"FAILED to deliver {len(alert_messages)} text message(s) to {len(all_targets)} recipient(s) (check WhatsApp session / logs)"
-            else:
-                dispatch_status = "CLEAN (No nodes breached; alert suppressed)"
-                print("  [+] No Fiber Nodes breached threshold. Alert dispatch suppressed.")
+        cd_settings = db_manager.get_center_dispatch_settings()
+        center_map: Dict[str, List[str]] = (
+            build_center_fiber_node_messages(
+                analysis,
+                adl_thresh=adl_t,
+                adtv_thresh=adtv_t,
+                region_id=region_id,
+            )
+            if (cd_settings.get("fiber_node_enabled") and alert_messages)
+            else {}
+        )
+
+        if not alert_messages:
+            dispatch_status = "CLEAN (No nodes breached; alert suppressed)"
+            print("  [+] No Fiber Nodes breached threshold. Alert dispatch suppressed.")
         else:
-            dispatch_status = "NO_TARGETS (No enabled dispatch rules for fiber_node_alert)"
-            print("  [!] Notice: No target recipients configured in dispatch rules.")
+            dispatch_map: Dict[str, List[str]] = {}
+            for grp in group_targets:
+                dispatch_map[grp] = alert_messages
+            for phone, msgs in center_map.items():
+                if phone not in dispatch_map:
+                    dispatch_map[phone] = msgs
+
+            if dispatch_map:
+                print(
+                    f"  [+] Dispatching Fiber Node alerts to {len(group_targets)} group target(s) "
+                    f"and {len(center_map)} center team member(s) (no image sent)..."
+                )
+                send_res = send_personalized_whatsapp_messages(dispatch_map)
+                dispatch_ok = bool(send_res.get("ok"))
+                failed = send_res.get("failed_recipients", [])
+                if dispatch_ok:
+                    parts = []
+                    if group_targets:
+                        parts.append(f"{len(group_targets)} group(s)")
+                    if center_map:
+                        parts.append(f"{len(center_map)} center member(s)")
+                    suffix = f" ({len(failed)} failed)" if failed else ""
+                    dispatch_status = f"SENT to {' + '.join(parts)}{suffix}"
+                else:
+                    dispatch_status = (
+                        f"FAILED to deliver Fiber Node alert to {len(dispatch_map)} target(s) "
+                        "(check WhatsApp session / logs)"
+                    )
+            else:
+                dispatch_status = "NO_TARGETS (No enabled dispatch rules or matching center team members)"
+                print("  [!] Notice: No target groups or center team recipients configured.")
 
     # Cache latest messages for web dashboard
     try:

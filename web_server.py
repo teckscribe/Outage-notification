@@ -12,6 +12,8 @@ FastAPI Operations Server & 24/7 Scheduler for Outage Alert System.
 """
 
 import asyncio
+import base64
+import io
 import json
 import os
 import sys
@@ -292,6 +294,31 @@ class SchedulePayload(BaseModel):
 
 class TestSendPayload(BaseModel):
     target: str
+
+
+class EmployeeEntryPayload(BaseModel):
+    emp_code: Optional[str] = ""
+    emp_name: str
+    position: Optional[str] = "Team Leader"
+    phone: Optional[str] = ""
+    email: Optional[str] = ""
+    center_display_name: str
+    crm_name: Optional[str] = ""
+    adl_center: Optional[str] = ""
+    adtv_center: Optional[str] = ""
+    prepaid_center: Optional[str] = ""
+    is_active: Optional[int] = 1
+
+
+class CenterDispatchSettingsPayload(BaseModel):
+    fiber_node_enabled: bool
+    crm_outage_enabled: bool
+    positions: str
+
+
+class ExcelImportPayload(BaseModel):
+    filename: Optional[str] = "Employee_Directory_Thrissur.xlsx"
+    content_base64: str
 
 
 # --- Web UI Endpoint ---
@@ -673,6 +700,97 @@ def api_view_log(filename: Optional[str] = None):
 def api_cleanup_logs():
     purged = logger_setup.cleanup_old_logs(retention_days=3)
     return {"status": "OK", "purged_files": purged}
+
+
+# --- 7. Employee Directory & Center-Wise Dispatch Endpoints ---
+
+@app.get("/api/directory")
+def api_get_directory():
+    return {
+        "employees": db_manager.get_employee_directory(),
+        "settings": db_manager.get_center_dispatch_settings(),
+    }
+
+
+@app.post("/api/directory")
+def api_add_directory_entry(payload: EmployeeEntryPayload):
+    if not payload.emp_name.strip() or not payload.center_display_name.strip():
+        raise HTTPException(status_code=400, detail="Employee name and Center display name are required.")
+    entry_id = db_manager.add_employee_entry(payload.model_dump())
+    return {"status": "OK", "id": entry_id}
+
+
+@app.put("/api/directory/{entry_id}")
+def api_update_directory_entry(entry_id: int, payload: EmployeeEntryPayload):
+    if not payload.emp_name.strip() or not payload.center_display_name.strip():
+        raise HTTPException(status_code=400, detail="Employee name and Center display name are required.")
+    ok = db_manager.update_employee_entry(entry_id, payload.model_dump())
+    if not ok:
+        raise HTTPException(status_code=404, detail="Directory entry not found.")
+    return {"status": "OK"}
+
+
+@app.post("/api/directory/{entry_id}/toggle")
+def api_toggle_directory_entry(entry_id: int):
+    new_state = db_manager.toggle_employee_entry(entry_id)
+    return {"status": "OK", "is_active": new_state}
+
+
+@app.delete("/api/directory/{entry_id}")
+def api_delete_directory_entry(entry_id: int):
+    db_manager.delete_employee_entry(entry_id)
+    return {"status": "OK"}
+
+
+@app.post("/api/directory/settings")
+def api_update_directory_settings(payload: CenterDispatchSettingsPayload):
+    updated = db_manager.update_center_dispatch_settings(
+        fiber_node_enabled=payload.fiber_node_enabled,
+        crm_outage_enabled=payload.crm_outage_enabled,
+        positions=payload.positions,
+    )
+    return {"status": "OK", "settings": updated}
+
+
+@app.post("/api/directory/import-excel")
+def api_import_directory_excel(payload: ExcelImportPayload):
+    b64 = payload.content_base64.strip()
+    if "," in b64 and b64.startswith("data:"):
+        b64 = b64.split(",", 1)[1]
+    try:
+        raw_bytes = base64.b64decode(b64)
+        res = db_manager.import_employee_directory_from_excel(io.BytesIO(raw_bytes))
+        return {"status": "OK", **res}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Invalid Excel file: {e}")
+
+
+@app.get("/api/directory/export-excel")
+def api_export_directory_excel():
+    rows = db_manager.get_employee_directory()
+    export_data = [
+        {
+            "Emp Code": r.get("emp_code", ""),
+            "Employee Display name": r.get("emp_name", ""),
+            "Position": r.get("position", ""),
+            "Phone Number": r.get("phone", ""),
+            "Gmail": r.get("email", ""),
+            "Center Display name": r.get("center_display_name", ""),
+            "Name in Postpaid CRM": r.get("crm_name", ""),
+            "Center Name in Postpaid ADL": r.get("adl_center", ""),
+            "Center Name in Postpaid ADTv": r.get("adtv_center", ""),
+            "Center name in Prepaid": r.get("prepaid_center", ""),
+        }
+        for r in rows
+    ]
+    buf = io.BytesIO()
+    pd.DataFrame(export_data).to_excel(buf, sheet_name="Employee Directory", index=False)
+    buf.seek(0)
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="Employee_Directory_Thrissur.xlsx"'},
+    )
 
 
 if __name__ == "__main__":

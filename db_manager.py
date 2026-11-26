@@ -8,12 +8,15 @@ Handles:
 - System settings & state persistence
 """
 
+import re
 import sqlite3
 import threading
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from config import (
+    BASE_DIR,
     DB_PATH,
     DEFAULT_REGION_ID,
     DEFAULT_REGION_NAME,
@@ -112,6 +115,38 @@ def init_db():
         )
         """)
 
+        # 6. Employee Directory (Center -> WhatsApp Team Mapping)
+        c.execute("""
+        CREATE TABLE IF NOT EXISTS employee_directory (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            region_id TEXT NOT NULL DEFAULT 'thrissur',
+            emp_code TEXT DEFAULT '',
+            emp_name TEXT NOT NULL,
+            position TEXT DEFAULT '',
+            phone TEXT DEFAULT '',
+            email TEXT DEFAULT '',
+            center_display_name TEXT NOT NULL,
+            crm_name TEXT DEFAULT '',
+            adl_center TEXT DEFAULT '',
+            adtv_center TEXT DEFAULT '',
+            prepaid_center TEXT DEFAULT '',
+            is_active INTEGER DEFAULT 1,
+            created_at TEXT,
+            updated_at TEXT
+        )
+        """)
+
+        # Seed default center-wise dispatch settings (non-destructive)
+        for k, v in (
+            ("center_dispatch_fiber_node", "1"),
+            ("center_dispatch_crm_outage", "1"),
+            ("center_dispatch_positions", "ACSO,Team Leader"),
+        ):
+            c.execute(
+                "INSERT OR IGNORE INTO system_settings (key, value) VALUES (?, ?)",
+                (k, v),
+            )
+
         conn.commit()
 
         # Seed Default Region
@@ -181,8 +216,24 @@ def init_db():
         WHERE rule_name IN ('4-hour CRM Pending Outages Report', '4-Hour CRM Outages Report')
         """)
 
+        need_dir_seed = (
+            c.execute(
+                "SELECT COUNT(*) FROM employee_directory WHERE region_id = ?",
+                (DEFAULT_REGION_ID,),
+            ).fetchone()[0] == 0
+        )
+
         conn.commit()
         conn.close()
+
+    # Auto-seed employee directory outside _DB_LOCK so lock is never re-acquired
+    if need_dir_seed:
+        seed_xlsx = BASE_DIR / "Employee_Directory_Thrissur.xlsx"
+        if seed_xlsx.exists():
+            try:
+                import_employee_directory_from_excel(seed_xlsx, region_id=DEFAULT_REGION_ID)
+            except Exception as seed_err:
+                print(f"[DB Seed Notice] Could not auto-import {seed_xlsx.name}: {seed_err}")
 
 
 # --- Regions ---
@@ -439,6 +490,326 @@ def set_setting(key: str, value: str):
         """, (key, str(value)))
         conn.commit()
         conn.close()
+
+
+# --- Employee Directory & Center-Wise Dispatch Routing ---
+
+def _clean_excel_str(val: Any) -> str:
+    if val is None:
+        return ""
+    try:
+        import pandas as pd
+        if pd.isna(val):
+            return ""
+    except Exception:
+        pass
+    s = str(val).strip()
+    return "" if s.lower() == "nan" else s
+
+
+def _clean_phone(val: Any) -> str:
+    """Normalizes WhatsApp phone numbers (handles Excel float values like 8086011162.0)."""
+    s = _clean_excel_str(val)
+    if not s:
+        return ""
+    if s.endswith(".0") and s[:-2].isdigit():
+        s = s[:-2]
+    has_plus = s.startswith("+")
+    digits = re.sub(r"\D", "", s)
+    if not digits:
+        return ""
+    return f"+{digits}" if has_plus else digits
+
+
+def _clean_code(val: Any) -> str:
+    s = _clean_excel_str(val)
+    if s.endswith(".0") and s[:-2].isdigit():
+        return s[:-2]
+    return s
+
+
+def _normalize_center_token(val: Any) -> str:
+    """Uppercases center name, removes codes like (HA01)/(JA02), and collapses whitespace."""
+    s = _clean_excel_str(val)
+    s = re.sub(r"\s*\([^)]*\)", "", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s.upper()
+
+
+def _extract_center_aliases(entry: Dict[str, Any]) -> Set[str]:
+    """Collects all normalized aliases across display/ADL/ADTv/Prepaid center columns."""
+    aliases: Set[str] = set()
+    for field in ("center_display_name", "adl_center", "adtv_center", "prepaid_center"):
+        raw_val = _clean_excel_str(entry.get(field))
+        if not raw_val:
+            continue
+        for part in raw_val.split(","):
+            p = part.strip()
+            if not p:
+                continue
+            aliases.add(re.sub(r"\s+", " ", p).upper())
+            norm = _normalize_center_token(p)
+            if norm:
+                aliases.add(norm)
+    return aliases
+
+
+def get_center_dispatch_settings() -> Dict[str, Any]:
+    return {
+        "fiber_node_enabled": get_setting("center_dispatch_fiber_node", "1") == "1",
+        "crm_outage_enabled": get_setting("center_dispatch_crm_outage", "1") == "1",
+        "positions": get_setting("center_dispatch_positions", "ACSO,Team Leader") or "ACSO,Team Leader",
+    }
+
+
+def update_center_dispatch_settings(
+    fiber_node_enabled: bool,
+    crm_outage_enabled: bool,
+    positions: str,
+) -> Dict[str, Any]:
+    set_setting("center_dispatch_fiber_node", "1" if fiber_node_enabled else "0")
+    set_setting("center_dispatch_crm_outage", "1" if crm_outage_enabled else "0")
+    clean_pos = ",".join(p.strip() for p in str(positions or "").split(",") if p.strip()) or "ACSO,Team Leader"
+    set_setting("center_dispatch_positions", clean_pos)
+    return get_center_dispatch_settings()
+
+
+def get_employee_directory(
+    region_id: str = DEFAULT_REGION_ID,
+    active_only: bool = False,
+) -> List[Dict[str, Any]]:
+    with _DB_LOCK:
+        conn = get_connection()
+        if active_only:
+            rows = conn.execute(
+                "SELECT * FROM employee_directory WHERE region_id = ? AND is_active = 1 ORDER BY center_display_name ASC, position ASC, emp_name ASC",
+                (region_id.lower().strip(),),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM employee_directory WHERE region_id = ? ORDER BY center_display_name ASC, position ASC, emp_name ASC",
+                (region_id.lower().strip(),),
+            ).fetchall()
+        conn.close()
+        return [dict(r) for r in rows]
+
+
+def add_employee_entry(data: Dict[str, Any], region_id: str = DEFAULT_REGION_ID) -> int:
+    with _DB_LOCK:
+        conn = get_connection()
+        now_str = datetime.now().isoformat()
+        cur = conn.cursor()
+        cur.execute("""
+        INSERT INTO employee_directory (
+            region_id, emp_code, emp_name, position, phone, email,
+            center_display_name, crm_name, adl_center, adtv_center, prepaid_center,
+            is_active, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            region_id.lower().strip(),
+            _clean_code(data.get("emp_code")),
+            _clean_excel_str(data.get("emp_name")),
+            _clean_excel_str(data.get("position")),
+            _clean_phone(data.get("phone")),
+            _clean_excel_str(data.get("email")),
+            _clean_excel_str(data.get("center_display_name")),
+            _clean_excel_str(data.get("crm_name")),
+            _clean_excel_str(data.get("adl_center")),
+            _clean_excel_str(data.get("adtv_center")),
+            _clean_excel_str(data.get("prepaid_center")),
+            1 if data.get("is_active", 1) else 0,
+            now_str,
+            now_str,
+        ))
+        entry_id = cur.lastrowid
+        conn.commit()
+        conn.close()
+        return entry_id
+
+
+def update_employee_entry(entry_id: int, data: Dict[str, Any]) -> bool:
+    with _DB_LOCK:
+        conn = get_connection()
+        now_str = datetime.now().isoformat()
+        cur = conn.execute("""
+        UPDATE employee_directory
+        SET emp_code = ?, emp_name = ?, position = ?, phone = ?, email = ?,
+            center_display_name = ?, crm_name = ?, adl_center = ?, adtv_center = ?,
+            prepaid_center = ?, is_active = ?, updated_at = ?
+        WHERE id = ?
+        """, (
+            _clean_code(data.get("emp_code")),
+            _clean_excel_str(data.get("emp_name")),
+            _clean_excel_str(data.get("position")),
+            _clean_phone(data.get("phone")),
+            _clean_excel_str(data.get("email")),
+            _clean_excel_str(data.get("center_display_name")),
+            _clean_excel_str(data.get("crm_name")),
+            _clean_excel_str(data.get("adl_center")),
+            _clean_excel_str(data.get("adtv_center")),
+            _clean_excel_str(data.get("prepaid_center")),
+            1 if data.get("is_active", 1) else 0,
+            now_str,
+            entry_id,
+        ))
+        updated = cur.rowcount > 0
+        conn.commit()
+        conn.close()
+        return updated
+
+
+def toggle_employee_entry(entry_id: int) -> int:
+    with _DB_LOCK:
+        conn = get_connection()
+        cur = conn.cursor()
+        row = cur.execute("SELECT is_active FROM employee_directory WHERE id = ?", (entry_id,)).fetchone()
+        if not row:
+            conn.close()
+            return 0
+        new_state = 0 if row[0] == 1 else 1
+        cur.execute(
+            "UPDATE employee_directory SET is_active = ?, updated_at = ? WHERE id = ?",
+            (new_state, datetime.now().isoformat(), entry_id),
+        )
+        conn.commit()
+        conn.close()
+        return new_state
+
+
+def delete_employee_entry(entry_id: int):
+    with _DB_LOCK:
+        conn = get_connection()
+        conn.execute("DELETE FROM employee_directory WHERE id = ?", (entry_id,))
+        conn.commit()
+        conn.close()
+
+
+def replace_employee_directory(rows: List[Dict[str, Any]], region_id: str = DEFAULT_REGION_ID) -> int:
+    with _DB_LOCK:
+        conn = get_connection()
+        reg = region_id.lower().strip()
+        now_str = datetime.now().isoformat()
+        conn.execute("DELETE FROM employee_directory WHERE region_id = ?", (reg,))
+        inserted = 0
+        for row in rows:
+            emp_name = _clean_excel_str(row.get("emp_name"))
+            center_name = _clean_excel_str(row.get("center_display_name"))
+            if not emp_name or not center_name:
+                continue
+            conn.execute("""
+            INSERT INTO employee_directory (
+                region_id, emp_code, emp_name, position, phone, email,
+                center_display_name, crm_name, adl_center, adtv_center, prepaid_center,
+                is_active, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+            """, (
+                reg,
+                _clean_code(row.get("emp_code")),
+                emp_name,
+                _clean_excel_str(row.get("position")),
+                _clean_phone(row.get("phone")),
+                _clean_excel_str(row.get("email")),
+                center_name,
+                _clean_excel_str(row.get("crm_name")),
+                _clean_excel_str(row.get("adl_center")),
+                _clean_excel_str(row.get("adtv_center")),
+                _clean_excel_str(row.get("prepaid_center")),
+                now_str,
+                now_str,
+            ))
+            inserted += 1
+        conn.commit()
+        conn.close()
+        return inserted
+
+
+def import_employee_directory_from_excel(
+    xlsx_source: Any,
+    region_id: str = DEFAULT_REGION_ID,
+) -> Dict[str, Any]:
+    """
+    Imports an Employee Directory workbook using the exact column structure from Daily Work Flow:
+    Emp Code, Employee Display name, Position, Phone Number, Gmail, Center Display name,
+    Name in Postpaid CRM, Center Name in Postpaid ADL, Center Name in Postpaid ADTv, Center name in Prepaid.
+    """
+    import pandas as pd
+
+    df = pd.read_excel(xlsx_source)
+    col_map = {str(c).strip().lower(): c for c in df.columns}
+
+    def pick(row: Any, *candidates: str) -> Any:
+        for cand in candidates:
+            orig = col_map.get(cand.lower())
+            if orig is not None:
+                return row.get(orig)
+        return ""
+
+    parsed_rows: List[Dict[str, Any]] = []
+    centers_seen: Set[str] = set()
+    for _, r in df.iterrows():
+        emp_name = _clean_excel_str(pick(r, "Employee Display name", "Employee Name", "emp_name"))
+        center_name = _clean_excel_str(pick(r, "Center Display name", "Center", "center_display_name"))
+        if not emp_name or not center_name:
+            continue
+        centers_seen.add(center_name)
+        parsed_rows.append({
+            "emp_code": pick(r, "Emp Code", "emp_code"),
+            "emp_name": emp_name,
+            "position": pick(r, "Position", "position"),
+            "phone": pick(r, "Phone Number", "Phone", "WhatsApp Number", "phone"),
+            "email": pick(r, "Gmail", "Email", "email"),
+            "center_display_name": center_name,
+            "crm_name": pick(r, "Name in Postpaid CRM", "crm_name"),
+            "adl_center": pick(r, "Center Name in Postpaid ADL", "adl_center"),
+            "adtv_center": pick(r, "Center Name in Postpaid ADTv", "adtv_center"),
+            "prepaid_center": pick(r, "Center name in Prepaid", "prepaid_center"),
+        })
+
+    imported = replace_employee_directory(parsed_rows, region_id=region_id)
+    return {"imported": imported, "centers": len(centers_seen)}
+
+
+def get_recipients_for_center(
+    center_names: List[str],
+    region_id: str = DEFAULT_REGION_ID,
+) -> List[Dict[str, Any]]:
+    """
+    Resolves all active directory contacts whose center aliases match any name in center_names
+    and whose position is enabled in center_dispatch_positions.
+    """
+    query_tokens: Set[str] = set()
+    for cname in center_names:
+        raw = _clean_excel_str(cname)
+        if not raw or raw in ("-", "UNKNOWN"):
+            continue
+        query_tokens.add(re.sub(r"\s+", " ", raw).upper())
+        norm = _normalize_center_token(raw)
+        if norm and norm != "UNKNOWN":
+            query_tokens.add(norm)
+
+    if not query_tokens:
+        return []
+
+    settings = get_center_dispatch_settings()
+    pos_raw = str(settings.get("positions", "")).strip()
+    allowed_positions = [p.strip().lower() for p in pos_raw.split(",") if p.strip()]
+    allow_all_positions = (not allowed_positions) or ("all" in allowed_positions)
+
+    employees = get_employee_directory(region_id=region_id, active_only=True)
+    matched: List[Dict[str, Any]] = []
+    for emp in employees:
+        phone = _clean_phone(emp.get("phone"))
+        if not phone:
+            continue
+        emp_pos = _clean_excel_str(emp.get("position")).lower()
+        if not allow_all_positions and emp_pos not in allowed_positions:
+            continue
+        aliases = _extract_center_aliases(emp)
+        if aliases & query_tokens:
+            emp_copy = dict(emp)
+            emp_copy["phone"] = phone
+            matched.append(emp_copy)
+    return matched
 
 
 # Auto-initialize database on first import

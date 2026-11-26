@@ -431,6 +431,9 @@
       <button class="tab-btn" onclick="switchTab('routing')">
         <span>&#9201; Auto Schedule &amp; Routing</span>
       </button>
+      <button class="tab-btn" onclick="switchTab('directory')">
+        <span>&#128101; Employee Directory</span>
+      </button>
       <button class="tab-btn" onclick="switchTab('whatsapp')">
         <span>&#128241; WhatsApp Login</span>
       </button>
@@ -575,7 +578,75 @@
       </div>
     </div>
 
-    <!-- TAB 4: WHATSAPP LOGIN -->
+    <!-- TAB 4: EMPLOYEE DIRECTORY & CENTER ROUTING -->
+    <div id="tab-directory" class="tab-pane">
+      <div class="card">
+        <div class="card-title">
+          <span>Center-Wise Alert Routing (Specific Center Team Only)</span>
+        </div>
+        <div class="ops-toolbar">
+          <div class="ops-group" style="align-items: center; gap: 0.9rem;">
+            <label style="display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.78rem; font-weight: 600; cursor: pointer;">
+              <input type="checkbox" id="cd-fn-enabled" checked> Fiber Node &rarr; Center Team
+            </label>
+            <label style="display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.78rem; font-weight: 600; cursor: pointer;">
+              <input type="checkbox" id="cd-outage-enabled" checked> CRM Outages &rarr; Center Team
+            </label>
+            <div class="form-group" style="margin-bottom: 0; min-width: 175px;">
+              <label>Target Positions</label>
+              <select id="cd-positions" class="form-control">
+                <option value="ACSO,Team Leader">ACSO + Team Leaders</option>
+                <option value="ACSO">ACSO Only</option>
+                <option value="Team Leader">Team Leaders Only</option>
+                <option value="all">All Directory Members</option>
+              </select>
+            </div>
+            <button class="btn btn-primary" onclick="saveCenterDispatchSettings()">Save Settings</button>
+          </div>
+          <div class="ops-divider"></div>
+          <div class="ops-group">
+            <input type="file" id="dir-excel-input" accept=".xlsx,.xls" style="display: none;" onchange="handleExcelFileSelected(event)">
+            <button class="btn btn-secondary" onclick="triggerExcelUpload()">&#128229; Upload Excel</button>
+            <a class="btn btn-secondary" href="/api/directory/export-excel" style="text-decoration: none;">&#128228; Export Excel</a>
+            <button class="btn btn-accent" onclick="openAddEmployeeModal()">+ Add Member</button>
+          </div>
+        </div>
+        <div class="status-strip">
+          Tip: Each affected center receives only its own alerts. To send ONLY to center teams (without regional WhatsApp groups), click <strong>Mute</strong> on the regional rule in <em>Auto Schedule &amp; Routing</em>.
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>Employee Directory (Center &rarr; WhatsApp Mapping)</span>
+          <div style="display: flex; gap: 0.45rem; align-items: center; flex-wrap: wrap;">
+            <select id="dir-center-filter" class="form-control" style="width: 155px;" onchange="renderDirectoryTable()">
+              <option value="">All Centers</option>
+            </select>
+            <input type="text" id="dir-search" class="form-control" style="width: 190px;" placeholder="Search name / phone..." oninput="renderDirectoryTable()">
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="table-directory">
+            <thead>
+              <tr>
+                <th>Center</th>
+                <th>Code</th>
+                <th>Name</th>
+                <th>Position</th>
+                <th>WhatsApp Number</th>
+                <th>ADL / ADTv Mapping</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody><!-- Populated via JS --></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 5: WHATSAPP LOGIN -->
     <div id="tab-whatsapp" class="tab-pane">
       <div class="card" style="max-width: 440px; margin: 0 auto; text-align: center; padding: 1.25rem;">
         <div class="card-title" style="justify-content: center;">
@@ -704,16 +775,82 @@
     </div>
   </div>
 
+  <!-- Add / Edit Employee Directory Modal -->
+  <div class="modal-backdrop" id="modal-employee">
+    <div class="modal-content" style="max-width: 500px;">
+      <div class="card-title">
+        <span id="modal-emp-title">Add Directory Member</span>
+      </div>
+      <input type="hidden" id="modal-emp-id" value="">
+      <div style="display: grid; grid-template-columns: 1fr 110px; gap: 0.65rem;">
+        <div class="form-group">
+          <label>Employee Name</label>
+          <input type="text" id="modal-emp-name" class="form-control" placeholder="e.g. Arun A.R">
+        </div>
+        <div class="form-group">
+          <label>Emp Code</label>
+          <input type="text" id="modal-emp-code" class="form-control" placeholder="2947">
+        </div>
+      </div>
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.65rem;">
+        <div class="form-group">
+          <label>Position</label>
+          <select id="modal-emp-position" class="form-control">
+            <option value="ACSO">ACSO</option>
+            <option value="Team Leader">Team Leader</option>
+            <option value="Center">Center</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>WhatsApp Number</label>
+          <input type="text" id="modal-emp-phone" class="form-control" placeholder="8086011162">
+        </div>
+      </div>
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.65rem;">
+        <div class="form-group">
+          <label>Center Display Name</label>
+          <input type="text" id="modal-emp-center" class="form-control" placeholder="e.g. Irinjalakuda">
+        </div>
+        <div class="form-group">
+          <label>Email</label>
+          <input type="text" id="modal-emp-email" class="form-control" placeholder="name@asianet.co.in">
+        </div>
+      </div>
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.65rem;">
+        <div class="form-group">
+          <label>Postpaid ADL Center</label>
+          <input type="text" id="modal-emp-adl" class="form-control" placeholder="e.g. Irinjalakuda">
+        </div>
+        <div class="form-group">
+          <label>Postpaid ADTv Center</label>
+          <input type="text" id="modal-emp-adtv" class="form-control" placeholder="e.g. IRINJALAKUDA">
+        </div>
+      </div>
+      <div class="form-group">
+        <label>Status</label>
+        <select id="modal-emp-active" class="form-control">
+          <option value="1">Active (Receive Center Alerts)</option>
+          <option value="0">Muted (Disabled)</option>
+        </select>
+      </div>
+      <div style="display: flex; gap: 0.5rem; justify-content: flex-end; margin-top: 0.9rem;">
+        <button class="btn btn-secondary" onclick="closeEmployeeModal()">Cancel</button>
+        <button class="btn btn-primary" onclick="submitEmployee()">Save Member</button>
+      </div>
+    </div>
+  </div>
+
   <script>
     // Tab Switching
     function switchTab(tabId) {
       document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
       document.querySelectorAll('.tab-pane').forEach(pane => pane.classList.remove('active'));
-      event.currentTarget.classList.add('active');
+      if (event && event.currentTarget) event.currentTarget.classList.add('active');
       document.getElementById('tab-' + tabId).classList.add('active');
-      if (tabId === 'fiber-node') loadFiberNodePreview();
-      if (tabId === 'crm-outages') loadCrmOutagePreview();
+      if (tabId === 'fibernode') loadFiberNodePreview();
+      if (tabId === 'crmoutages') loadCrmOutagePreview();
       if (tabId === 'routing') loadRoutingAndSchedules();
+      if (tabId === 'directory') loadDirectory();
       if (tabId === 'whatsapp') checkWaStatus();
       if (tabId === 'logs') loadLogs();
     }
@@ -1310,11 +1447,207 @@
       loadLogs();
     }
 
+    // Employee Directory & Center-Wise Dispatch
+    window._allEmployees = [];
+
+    async function loadDirectory() {
+      try {
+        const res = await fetch('/api/directory');
+        const data = await res.json();
+        window._allEmployees = data.employees || [];
+        const st = data.settings || {};
+        document.getElementById('cd-fn-enabled').checked = !!st.fiber_node_enabled;
+        document.getElementById('cd-outage-enabled').checked = !!st.crm_outage_enabled;
+        const posSel = document.getElementById('cd-positions');
+        if (st.positions) {
+          const exists = Array.from(posSel.options).some(o => o.value === st.positions);
+          posSel.value = exists ? st.positions : 'ACSO,Team Leader';
+        }
+
+        const centers = Array.from(new Set(window._allEmployees.map(e => e.center_display_name).filter(Boolean))).sort();
+        const filterSel = document.getElementById('dir-center-filter');
+        const prev = filterSel.value;
+        filterSel.innerHTML = '<option value="">All Centers (' + window._allEmployees.length + ')</option>' +
+          centers.map(c => `<option value="${c}">${c}</option>`).join('');
+        if (prev && centers.includes(prev)) filterSel.value = prev;
+
+        renderDirectoryTable();
+      } catch (e) {
+        console.error('Directory load error:', e);
+      }
+    }
+
+    function renderDirectoryTable() {
+      const centerFilter = (document.getElementById('dir-center-filter').value || '').toLowerCase();
+      const q = (document.getElementById('dir-search').value || '').trim().toLowerCase();
+      const rows = (window._allEmployees || []).filter(e => {
+        if (centerFilter && (e.center_display_name || '').toLowerCase() !== centerFilter) return false;
+        if (q) {
+          const hay = `${e.center_display_name} ${e.emp_name} ${e.emp_code} ${e.phone} ${e.position} ${e.adtv_center}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+      const tbody = document.querySelector('#table-directory tbody');
+      tbody.innerHTML = rows.map(e => {
+        const mapping = [e.adl_center, e.adtv_center].filter(Boolean).join(' / ');
+        return `
+        <tr>
+          <td class="nowrap"><strong>${e.center_display_name}</strong></td>
+          <td class="nowrap"><span class="code-pill">${e.emp_code || '-'}</span></td>
+          <td class="nowrap">${e.emp_name}</td>
+          <td class="nowrap"><span class="badge ${e.position === 'ACSO' ? 'badge-warning' : 'badge-success'}">${e.position || '-'}</span></td>
+          <td class="nowrap"><span class="code-pill">${e.phone || 'No Number'}</span></td>
+          <td style="font-size: 0.72rem; color: var(--text-muted);">${mapping || '-'}</td>
+          <td class="nowrap"><span class="badge ${e.is_active ? 'badge-success' : 'badge-danger'}">${e.is_active ? 'ACTIVE' : 'MUTED'}</span></td>
+          <td class="nowrap">
+            <div style="display: flex; gap: 0.28rem;">
+              <button class="btn btn-secondary btn-sm" onclick="openEditEmployeeModalById(${e.id})">Edit</button>
+              <button class="btn btn-secondary btn-sm" onclick="toggleEmployee(${e.id})">${e.is_active ? 'Mute' : 'Activate'}</button>
+              <button class="btn btn-danger btn-sm" onclick="deleteEmployee(${e.id})">Delete</button>
+            </div>
+          </td>
+        </tr>
+      `}).join('') || '<tr><td colspan="8" style="text-align:center; color:var(--text-muted); padding: 1rem;">No matching directory entries.</td></tr>';
+    }
+
+    async function saveCenterDispatchSettings() {
+      const payload = {
+        fiber_node_enabled: document.getElementById('cd-fn-enabled').checked,
+        crm_outage_enabled: document.getElementById('cd-outage-enabled').checked,
+        positions: document.getElementById('cd-positions').value,
+      };
+      const res = await fetch('/api/directory/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        showToastNotification('Center-wise dispatch settings saved!', 'success');
+      } else {
+        showToastNotification('Failed to save center dispatch settings', 'danger');
+      }
+    }
+
+    function openAddEmployeeModal() {
+      document.getElementById('modal-emp-id').value = '';
+      document.getElementById('modal-emp-title').innerText = 'Add Directory Member';
+      document.getElementById('modal-emp-name').value = '';
+      document.getElementById('modal-emp-code').value = '';
+      document.getElementById('modal-emp-position').value = 'Team Leader';
+      document.getElementById('modal-emp-phone').value = '';
+      document.getElementById('modal-emp-center').value = '';
+      document.getElementById('modal-emp-email').value = '';
+      document.getElementById('modal-emp-adl').value = '';
+      document.getElementById('modal-emp-adtv').value = '';
+      document.getElementById('modal-emp-active').value = '1';
+      document.getElementById('modal-employee').classList.add('active');
+    }
+
+    function openEditEmployeeModalById(id) {
+      const e = (window._allEmployees || []).find(x => x.id === id);
+      if (!e) return;
+      document.getElementById('modal-emp-id').value = e.id;
+      document.getElementById('modal-emp-title').innerText = `Edit Member: ${e.emp_name}`;
+      document.getElementById('modal-emp-name').value = e.emp_name || '';
+      document.getElementById('modal-emp-code').value = e.emp_code || '';
+      document.getElementById('modal-emp-position').value = e.position || 'Team Leader';
+      document.getElementById('modal-emp-phone').value = e.phone || '';
+      document.getElementById('modal-emp-center').value = e.center_display_name || '';
+      document.getElementById('modal-emp-email').value = e.email || '';
+      document.getElementById('modal-emp-adl').value = e.adl_center || '';
+      document.getElementById('modal-emp-adtv').value = e.adtv_center || '';
+      document.getElementById('modal-emp-active').value = e.is_active ? '1' : '0';
+      document.getElementById('modal-employee').classList.add('active');
+    }
+
+    function closeEmployeeModal() {
+      document.getElementById('modal-employee').classList.remove('active');
+    }
+
+    async function submitEmployee() {
+      const empId = document.getElementById('modal-emp-id').value;
+      const center = document.getElementById('modal-emp-center').value.trim();
+      const payload = {
+        emp_name: document.getElementById('modal-emp-name').value.trim(),
+        emp_code: document.getElementById('modal-emp-code').value.trim(),
+        position: document.getElementById('modal-emp-position').value,
+        phone: document.getElementById('modal-emp-phone').value.trim(),
+        center_display_name: center,
+        email: document.getElementById('modal-emp-email').value.trim(),
+        adl_center: document.getElementById('modal-emp-adl').value.trim() || center,
+        adtv_center: document.getElementById('modal-emp-adtv').value.trim() || center.toUpperCase(),
+        prepaid_center: center,
+        is_active: parseInt(document.getElementById('modal-emp-active').value),
+      };
+      if (!payload.emp_name || !payload.center_display_name) {
+        return alert('Employee Name and Center Display Name are required');
+      }
+      const url = empId ? `/api/directory/${empId}` : '/api/directory';
+      const method = empId ? 'PUT' : 'POST';
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        closeEmployeeModal();
+        await loadDirectory();
+        showToastNotification('Directory updated!', 'success');
+      } else {
+        showToastNotification('Failed to save directory entry', 'danger');
+      }
+    }
+
+    async function toggleEmployee(id) {
+      await fetch(`/api/directory/${id}/toggle`, { method: 'POST' });
+      loadDirectory();
+    }
+
+    async function deleteEmployee(id) {
+      if (!confirm('Delete this directory member?')) return;
+      await fetch(`/api/directory/${id}`, { method: 'DELETE' });
+      loadDirectory();
+    }
+
+    function triggerExcelUpload() {
+      document.getElementById('dir-excel-input').click();
+    }
+
+    async function handleExcelFileSelected(event) {
+      const file = event.target.files && event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = async function(e) {
+        try {
+          showToastNotification(`Importing ${file.name}...`, 'info');
+          const res = await fetch('/api/directory/import-excel', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ filename: file.name, content_base64: e.target.result }),
+          });
+          const data = await res.json();
+          if (res.ok) {
+            await loadDirectory();
+            showToastNotification(`Imported ${data.imported} members across ${data.centers} centers!`, 'success');
+          } else {
+            showToastNotification(`Import failed: ${data.detail || 'Unknown error'}`, 'danger');
+          }
+        } catch (err) {
+          showToastNotification(`Import error: ${err.message}`, 'danger');
+        } finally {
+          event.target.value = '';
+        }
+      };
+      reader.readAsDataURL(file);
+    }
+
     // Init on load
     window.onload = function() {
       loadStatus();
       loadFiberNodePreview();
       loadCrmOutagePreview();
+      loadDirectory();
     };
   </script>
 </body>
