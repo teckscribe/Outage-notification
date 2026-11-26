@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -61,6 +61,34 @@ _last_manual_runs: Dict[str, float] = {
     "crm_outage": 0.0,
 }
 MANUAL_RUN_COOLDOWN_SECONDS = 60
+
+# Automatic retry after a failed / interrupted scheduled dispatch
+SCHEDULER_RETRY_MINUTES = 5
+SCHEDULER_MAX_RETRIES = 3
+
+
+def _schedule_retry(sched_id: int, prev_retry_count: int, failed: bool) -> None:
+    """Persists (or clears) a short-delay retry for a schedule slot."""
+    key = f"retry_state_{sched_id}"
+    if not failed:
+        db_manager.set_setting(key, "")
+        return
+    next_count = prev_retry_count + 1
+    if next_count > SCHEDULER_MAX_RETRIES:
+        print(f"[Scheduler] Slot #{sched_id}: max retries ({SCHEDULER_MAX_RETRIES}) reached. Waiting for next interval.")
+        db_manager.set_setting(key, "")
+        return
+    retry_at = (datetime.now() + timedelta(minutes=SCHEDULER_RETRY_MINUTES)).strftime("%Y-%m-%d %H:%M:%S")
+    db_manager.set_setting(key, f"{retry_at}|{next_count}")
+    print(f"[Scheduler] Slot #{sched_id}: retry {next_count}/{SCHEDULER_MAX_RETRIES} scheduled at {retry_at}.")
+
+
+def _mark_inflight(sched_id: int) -> None:
+    """Before a scheduled cycle starts, pre-arm a retry so that a crash/restart mid-dispatch is retried after boot."""
+    key = f"retry_state_{sched_id}"
+    if not db_manager.get_setting(key, ""):
+        retry_at = (datetime.now() + timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M:%S")
+        db_manager.set_setting(key, f"{retry_at}|0")
 
 
 def check_manual_cooldown(report_type: str) -> Optional[Dict[str, Any]]:
@@ -146,9 +174,24 @@ async def background_scheduler_loop():
                 if not is_time_within_window(start_time, end_time, now=now):
                     continue
 
-                if is_interval_due(last_run, interval, now=now):
-                    print(f"\n[Scheduler] Due trigger reached for '{sched.get('label', rpt_type)}' (Interval: {interval}m, Hours: {start_time}-{end_time})!")
+                # Pending retry after a failed / interrupted dispatch (persisted across restarts)
+                retry_key = f"retry_state_{sched_id}"
+                retry_raw = db_manager.get_setting(retry_key, "")
+                retry_due = False
+                retry_count = 0
+                if retry_raw:
+                    try:
+                        retry_ts_str, retry_count_str = retry_raw.split("|")
+                        retry_count = int(retry_count_str)
+                        retry_due = now >= datetime.strptime(retry_ts_str, "%Y-%m-%d %H:%M:%S")
+                    except Exception:
+                        db_manager.set_setting(retry_key, "")
+
+                if retry_due or is_interval_due(last_run, interval, now=now):
+                    tag = f" (retry {retry_count}/{SCHEDULER_MAX_RETRIES})" if retry_due else ""
+                    print(f"\n[Scheduler] Due trigger reached for '{sched.get('label', rpt_type)}'{tag} (Interval: {interval}m, Hours: {start_time}-{end_time})!")
                     async with _cycle_lock:
+                        _mark_inflight(sched_id)
                         try:
                             if rpt_type == "fiber_node_alert":
                                 res = await asyncio.to_thread(
@@ -170,9 +213,11 @@ async def background_scheduler_loop():
                             status_str = _result_status_text(res)
                             db_manager.update_schedule_last_run(sched_id, status=status_str)
                             print(f"[Scheduler] Slot #{sched_id} completed: {status_str}")
+                            _schedule_retry(sched_id, retry_count, failed=status_str.startswith("ERROR"))
                         except Exception as cycle_err:
                             print(f"[Scheduler Error] Slot #{sched_id} failed: {cycle_err}")
                             db_manager.update_schedule_last_run(sched_id, status=f"ERROR: {cycle_err}")
+                            _schedule_retry(sched_id, retry_count, failed=True)
 
         except asyncio.CancelledError:
             print("[Scheduler] Scheduler loop cancelled.")
@@ -359,6 +404,8 @@ async def run_fiber_node_now(request: Request):
             for s in db_manager.get_schedule_times():
                 if s.get("report_type") == "fiber_node_alert":
                     db_manager.update_schedule_last_run(s["id"], status=status_str)
+                    if not status_str.startswith("ERROR"):
+                        _schedule_retry(s["id"], 0, failed=False)
         return res
     except Exception as e:
         err_msg = str(e)
@@ -458,6 +505,8 @@ async def run_crm_outage_now(request: Request):
             for s in db_manager.get_schedule_times():
                 if s.get("report_type") == "crm_outage":
                     db_manager.update_schedule_last_run(s["id"], status=status_str)
+                    if not status_str.startswith("ERROR"):
+                        _schedule_retry(s["id"], 0, failed=False)
         return res
     except Exception as e:
         err_msg = str(e)
