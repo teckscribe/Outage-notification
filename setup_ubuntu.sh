@@ -105,16 +105,15 @@ Wants=network-online.target
 Type=simple
 User=$ACTUAL_USER
 WorkingDirectory=$ACTUAL_HOME
-ExecStart=/bin/bash -c "cd '$APP_DIR' && exec '$APP_DIR/.venv/bin/python' main.py --server"
+ExecStart=/bin/bash -c "cd '$APP_DIR' && export PATH='$APP_DIR/.venv/bin:\$PATH' && exec ./.venv/bin/python main.py --server"
 Restart=always
 RestartSec=10
 TimeoutStartSec=60
-Environment="PYTHONUNBUFFERED=1"
-Environment="PORT=8301"
-Environment="WHATSAPP_BOT_PORT=8300"
-Environment="WHATSAPP_BOT_URL=http://localhost:8300"
-Environment="HOME=$ACTUAL_HOME"
-Environment="PATH=$APP_DIR/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+Environment=PYTHONUNBUFFERED=1
+Environment=PORT=8301
+Environment=WHATSAPP_BOT_PORT=8300
+Environment=WHATSAPP_BOT_URL=http://localhost:8300
+Environment=HOME=$ACTUAL_HOME
 
 # Standard sandbox allowances for Playwright & SQLite persistence
 LimitNOFILE=65535
