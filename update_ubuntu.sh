@@ -31,7 +31,17 @@ if command -v systemctl >/dev/null 2>&1; then
         sudo systemctl restart asianet-outage-alert.service || true
     fi
     if systemctl list-unit-files | grep -q "^asianet-outage-telegram.service"; then
-        sudo systemctl restart asianet-outage-telegram.service || true
+        PY_BIN="${APP_DIR}/.venv/bin/python"
+        [ -x "$PY_BIN" ] || PY_BIN="python3"
+        TG_ENABLED="$("$PY_BIN" -c "import config; print('1' if config.TELEGRAM_ENABLED else '0')" 2>/dev/null || echo "0")"
+        if [ "$TG_ENABLED" = "1" ]; then
+            sudo systemctl enable asianet-outage-telegram.service >/dev/null 2>&1 || true
+            sudo systemctl restart asianet-outage-telegram.service || true
+            echo "  Telegram service restarted (TELEGRAM_ENABLED=true)."
+        else
+            sudo systemctl disable --now asianet-outage-telegram.service >/dev/null 2>&1 || true
+            echo "  Telegram service disabled/stopped (TELEGRAM_ENABLED=false in .env)."
+        fi
     fi
 fi
 

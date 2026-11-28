@@ -108,7 +108,21 @@ WHATSAPP_GROUPS = [
 DB_PATH = DATA_DIR / "outage_alert.db"
 
 # --- Telegram Bot Configuration ---
+def _parse_bool_env(name: str, default: bool) -> bool:
+    """Parse boolean toggle env vars (true/on/1/yes vs false/off/0/no)."""
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    val = raw.strip().lower()
+    if val in ("1", "true", "yes", "y", "on", "enable", "enabled"):
+        return True
+    if val in ("0", "false", "no", "n", "off", "disable", "disabled"):
+        return False
+    return default
+
+
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+TELEGRAM_ENABLED = _parse_bool_env("TELEGRAM_ENABLED", default=bool(TELEGRAM_BOT_TOKEN))
 raw_tg_users = os.getenv("TELEGRAM_ALLOWED_USERS", "").strip()
 TELEGRAM_ALLOWED_USERS = [
     int(u.strip()) for u in raw_tg_users.split(",") if u.strip().isdigit()

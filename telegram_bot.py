@@ -56,6 +56,7 @@ from config import (
     TELEGRAM_ALLOWED_USERS,
     TELEGRAM_BOT_TOKEN,
     TELEGRAM_DEFAULT_CHAT_ID,
+    TELEGRAM_ENABLED,
     TELEGRAM_TEST_PHONE,
     TELEGRAM_WEB_URL,
     WEB_API_TOKEN,
@@ -560,6 +561,10 @@ class TelegramBotRunner:
         self.last_update_id = 0
 
     def start(self):
+        if not TELEGRAM_ENABLED:
+            print("\n[Telegram Bot] Disabled via TELEGRAM_ENABLED=false in .env. Exiting cleanly.")
+            return
+
         if not self.api.is_configured():
             print("\n[Telegram Bot] [!] TELEGRAM_BOT_TOKEN is not configured in .env.")
             return
@@ -1035,6 +1040,10 @@ class TelegramBotRunner:
 def main():
     logger_setup.init_logging()
     db_manager.init_db()
+
+    if not TELEGRAM_ENABLED:
+        print("[Telegram Bot] Disabled via TELEGRAM_ENABLED=false in .env. Exiting cleanly.")
+        return
 
     print("=========================================================================")
     print("      Asianet Outage Alert — Telegram Operations Control Daemon           ")

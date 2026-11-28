@@ -138,7 +138,7 @@ Type=simple
 User=$ACTUAL_USER
 WorkingDirectory=$ACTUAL_HOME
 ExecStart=/bin/bash -c "cd '$APP_DIR' && export PATH='$APP_DIR/.venv/bin:\$PATH' && exec ./.venv/bin/python telegram_bot.py"
-Restart=always
+Restart=on-failure
 RestartSec=10
 TimeoutStartSec=30
 Environment=PYTHONUNBUFFERED=1
@@ -178,8 +178,15 @@ sudo systemctl daemon-reload
 sudo systemctl enable "${SERVICE_NAME}.service"
 sudo systemctl restart "${SERVICE_NAME}.service"
 
-sudo systemctl enable asianet-outage-telegram.service
-sudo systemctl restart asianet-outage-telegram.service
+TG_ENABLED="$("$APP_DIR/.venv/bin/python" -c "import os; os.chdir('$APP_DIR'); import config; print('1' if config.TELEGRAM_ENABLED else '0')" 2>/dev/null || echo "0")"
+if [ "$TG_ENABLED" = "1" ]; then
+    sudo systemctl enable asianet-outage-telegram.service
+    sudo systemctl restart asianet-outage-telegram.service
+    echo "  Telegram Bot Service: ENABLED & RUNNING (TELEGRAM_ENABLED=true)"
+else
+    sudo systemctl disable --now asianet-outage-telegram.service 2>/dev/null || true
+    echo "  Telegram Bot Service: DISABLED (set TELEGRAM_ENABLED=true and TELEGRAM_BOT_TOKEN in .env to enable)"
+fi
 
 echo ""
 echo "========================================================================="

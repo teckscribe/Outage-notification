@@ -8,7 +8,7 @@ Type=simple
 User=psms
 WorkingDirectory=/home/psms
 ExecStart=/bin/bash -c "cd '/home/psms/Outage Notification' && exec ./.venv/bin/python telegram_bot.py"
-Restart=always
+Restart=on-failure
 RestartSec=10
 TimeoutStartSec=30
 Environment="PYTHONUNBUFFERED=1"
