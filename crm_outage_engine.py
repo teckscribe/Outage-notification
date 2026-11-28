@@ -49,6 +49,18 @@ def clean_center_name(raw_val: Any) -> str:
     return s.title() if s.isupper() else s
 
 
+def _pick_row_center(row: Any, cols: Tuple[str, ...]) -> str:
+    """Returns the first non-NaN, non-blank stripped value across candidate columns."""
+    for col in cols:
+        val = row.get(col)
+        if val is None or pd.isna(val):
+            continue
+        s = str(val).strip()
+        if s and s.lower() != "nan":
+            return s
+    return "-"
+
+
 def analyze_crm_outages(
     df_adl_outages: pd.DataFrame,
     df_adtv_outages: pd.DataFrame,
@@ -67,7 +79,7 @@ def analyze_crm_outages(
     active_adtv: List[Dict[str, Any]] = []
     all_pending: List[Dict[str, Any]] = []
 
-    # 1. Process ADL Outages
+    # 1. Process ADL Outages (AREA holds exact center e.g. 'Trichur South'; CENTER holds coarse hub 'Thrissur')
     if len(df_adl) > 0 and "STATUS" in df_adl.columns:
         for _, r in df_adl.iterrows():
             status = str(r.get("STATUS", "")).strip()
@@ -75,14 +87,14 @@ def analyze_crm_outages(
                 continue
 
             outage_id = str(r.get("ID", "")).strip()
-            raw_center = r.get("CENTER") or r.get("AREA") or "-"
+            raw_center = _pick_row_center(r, ("AREA", "CENTER"))
             center = clean_center_name(raw_center)
             login_time = str(r.get("LOGINTIME", "-")).strip()
 
             item = {
                 "division": "ADL",
                 "center": center,
-                "raw_center": str(raw_center).strip(),
+                "raw_center": raw_center,
                 "outage_id": outage_id,
                 "login_time": login_time,
                 "status": status or "Pending",
@@ -102,14 +114,14 @@ def analyze_crm_outages(
                 continue
 
             outage_id = str(r.get("ID", "")).strip()
-            raw_center = r.get("AREA") or r.get("CENTER") or "-"
+            raw_center = _pick_row_center(r, ("AREA", "SERVICEAMO", "CENTER"))
             center = clean_center_name(raw_center)
             login_time = str(r.get("LOGINTIME", "-")).strip()
 
             item = {
                 "division": "ADTv",
                 "center": center,
-                "raw_center": str(raw_center).strip(),
+                "raw_center": raw_center,
                 "outage_id": outage_id,
                 "login_time": login_time,
                 "status": status or "Pending",

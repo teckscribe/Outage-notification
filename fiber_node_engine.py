@@ -46,6 +46,19 @@ def clean_center_name(raw_val: Any) -> str:
     return s.upper() if s else "UNKNOWN"
 
 
+def _first_non_empty(grp: pd.DataFrame, cols: Tuple[str, ...]) -> str:
+    """Returns the first non-NaN, non-blank stripped value across candidate columns."""
+    for col in cols:
+        if col not in grp.columns:
+            continue
+        series = grp[col].dropna()
+        for val in series:
+            s = str(val).strip()
+            if s and s.lower() != "nan":
+                return s
+    return "-"
+
+
 def analyze_fiber_node_complaints(
     df_adl: pd.DataFrame,
     df_adtv: pd.DataFrame,
@@ -63,21 +76,13 @@ def analyze_fiber_node_complaints(
     adl_breaches: List[Dict[str, Any]] = []
     adtv_breaches: List[Dict[str, Any]] = []
 
-    # 1. Analyze ADL Broadband
+    # 1. Analyze ADL Broadband (AREA holds exact center e.g. 'Trichur South'; CENTER holds coarse hub 'Thrissur')
     if "FIBRENODE" in df_adl.columns and len(df_adl) > 0:
         valid_adl = df_adl[df_adl["FIBRENODE"].notna() & (df_adl["FIBRENODE"].astype(str).str.strip() != "")]
         for node, grp in valid_adl.groupby("FIBRENODE"):
             count = len(grp)
             if count >= adl_threshold:
-                raw_center = (
-                    grp["CENTER"].dropna().iloc[0]
-                    if ("CENTER" in grp and not grp["CENTER"].dropna().empty)
-                    else (
-                        grp["AREA"].dropna().iloc[0]
-                        if ("AREA" in grp and not grp["AREA"].dropna().empty)
-                        else "-"
-                    )
-                )
+                raw_center = _first_non_empty(grp, ("AREA", "CENTER"))
                 clean_c = clean_center_name(raw_center)
                 tl = str(grp["TEAMLEADERNAME"].iloc[0] if "TEAMLEADERNAME" in grp.columns else "-").strip()
                 tickets = grp["TICKETNO"].astype(str).tolist() if "TICKETNO" in grp.columns else []
@@ -88,7 +93,7 @@ def analyze_fiber_node_complaints(
                     "service": "ADL Broadband",
                     "node": str(node).strip().upper(),
                     "center": clean_c,
-                    "raw_center": str(raw_center).strip(),
+                    "raw_center": raw_center,
                     "team_leader": tl,
                     "count": count,
                     "tickets": tickets,
@@ -102,19 +107,7 @@ def analyze_fiber_node_complaints(
         for node, grp in valid_adtv.groupby("FIBRENODE"):
             count = len(grp)
             if count >= adtv_threshold:
-                raw_center = (
-                    grp["SERVICEAMO"].dropna().iloc[0]
-                    if ("SERVICEAMO" in grp and not grp["SERVICEAMO"].dropna().empty)
-                    else (
-                        grp["CENTER"].dropna().iloc[0]
-                        if ("CENTER" in grp and not grp["CENTER"].dropna().empty)
-                        else (
-                            grp["AREA"].dropna().iloc[0]
-                            if ("AREA" in grp and not grp["AREA"].dropna().empty)
-                            else "-"
-                        )
-                    )
-                )
+                raw_center = _first_non_empty(grp, ("SERVICEAMO", "AREA", "CENTER"))
                 clean_c = clean_center_name(raw_center)
                 tl = str(grp["TEAMLEADERNAME"].iloc[0] if "TEAMLEADERNAME" in grp.columns else "-").strip()
                 tickets = grp["TICKETNO"].astype(str).tolist() if "TICKETNO" in grp.columns else []
@@ -125,7 +118,7 @@ def analyze_fiber_node_complaints(
                     "service": "ACS Digital TV",
                     "node": str(node).strip().upper(),
                     "center": clean_c,
-                    "raw_center": str(raw_center).strip(),
+                    "raw_center": raw_center,
                     "team_leader": tl,
                     "count": count,
                     "tickets": tickets,
