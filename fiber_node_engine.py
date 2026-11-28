@@ -46,6 +46,14 @@ def clean_center_name(raw_val: Any) -> str:
     return s.upper() if s else "UNKNOWN"
 
 
+def clean_tl_name(raw_val: Any) -> str:
+    """Normalizes Team Leader display names (e.g. 'BINEESH BABU' -> 'Bineesh Babu')."""
+    s = re.sub(r"\s+", " ", str(raw_val or "").strip())
+    if not s or s == "-" or s.lower() == "nan":
+        return "Unassigned"
+    return s.title() if s.isupper() else s
+
+
 def _first_non_empty(grp: pd.DataFrame, cols: Tuple[str, ...]) -> str:
     """Returns the first non-NaN, non-blank stripped value across candidate columns."""
     for col in cols:
@@ -84,7 +92,7 @@ def analyze_fiber_node_complaints(
             if count >= adl_threshold:
                 raw_center = _first_non_empty(grp, ("AREA", "CENTER"))
                 clean_c = clean_center_name(raw_center)
-                tl = str(grp["TEAMLEADERNAME"].iloc[0] if "TEAMLEADERNAME" in grp.columns else "-").strip()
+                tl = clean_tl_name(_first_non_empty(grp, ("TEAMLEADERNAME",)))
                 tickets = grp["TICKETNO"].astype(str).tolist() if "TICKETNO" in grp.columns else []
                 oldest_days = float(pd.to_numeric(grp.get("DAYSELAPSED", [0]), errors="coerce").fillna(0).max())
                 oldest_hours = float(pd.to_numeric(grp.get("HOURSELAPSED", [0]), errors="coerce").fillna(0).max())
@@ -109,7 +117,7 @@ def analyze_fiber_node_complaints(
             if count >= adtv_threshold:
                 raw_center = _first_non_empty(grp, ("SERVICEAMO", "AREA", "CENTER"))
                 clean_c = clean_center_name(raw_center)
-                tl = str(grp["TEAMLEADERNAME"].iloc[0] if "TEAMLEADERNAME" in grp.columns else "-").strip()
+                tl = clean_tl_name(_first_non_empty(grp, ("TEAMLEADERNAME",)))
                 tickets = grp["TICKETNO"].astype(str).tolist() if "TICKETNO" in grp.columns else []
                 oldest_days = float(pd.to_numeric(grp.get("DAYSELAPSED", [0]), errors="coerce").fillna(0).max())
                 oldest_hours = float(pd.to_numeric(grp.get("HOURSELAPSED", [0]), errors="coerce").fillna(0).max())
@@ -166,7 +174,7 @@ def build_fiber_node_service_message(
     grouped_centers: List[Tuple[str, List[Dict[str, Any]]]],
 ) -> Optional[str]:
     """
-    Builds the exact customer message format for a single service (ADL or ADTv).
+    Builds the exact customer message format grouped hierarchically by Center -> TL -> Nodes.
     Returns None if there are no pending breached tickets (no alert required).
     """
     if not grouped_centers:
@@ -176,8 +184,29 @@ def build_fiber_node_service_message(
 
     for idx, (center, nodes) in enumerate(grouped_centers):
         lines.append(f"📍 *{center}*")
+
+        by_tl: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
         for n in nodes:
-            lines.append(f"   • `{n['node']}` : *{n['count']} tickets*")
+            tl_name = clean_tl_name(n.get("team_leader"))
+            by_tl[tl_name].append(n)
+
+        tl_groups = sorted(
+            by_tl.items(),
+            key=lambda item: (
+                -max(x["count"] for x in item[1]),
+                -sum(x["count"] for x in item[1]),
+                item[0],
+            ),
+        )
+
+        for t_idx, (tl_name, tl_nodes) in enumerate(tl_groups):
+            lines.append(f"   TL: *{tl_name}*")
+            sorted_nodes = sorted(tl_nodes, key=lambda x: (-x["count"], x["node"]))
+            for n in sorted_nodes:
+                lines.append(f"      • `{n['node']}` : *{n['count']} tickets*")
+            if t_idx < len(tl_groups) - 1:
+                lines.append("")
+
         if idx < len(grouped_centers) - 1:
             lines.append("")
 
