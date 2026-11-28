@@ -13,6 +13,7 @@ FastAPI Operations Server & 24/7 Scheduler for Outage Alert System.
 
 import asyncio
 import base64
+import html
 import io
 import json
 import os
@@ -346,7 +347,7 @@ class CenterDispatchSettingsPayload(BaseModel):
 
 
 class ExcelImportPayload(BaseModel):
-    filename: Optional[str] = "Employee_Directory_Thrissur.xlsx"
+    filename: Optional[str] = "Employee_Directory.xlsx"
     content_base64: str
 
 
@@ -356,7 +357,8 @@ class ExcelImportPayload(BaseModel):
 def serve_dashboard():
     template_path = BASE_DIR / "templates" / "index.html"
     if template_path.exists():
-        return template_path.read_text(encoding="utf-8")
+        content = template_path.read_text(encoding="utf-8")
+        return content.replace("__REGION_NAME__", html.escape(DEFAULT_REGION_NAME))
     return "<h1>Outage Alert System Active</h1><p>Dashboard template loading...</p>"
 
 
