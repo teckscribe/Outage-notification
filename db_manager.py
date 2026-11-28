@@ -32,6 +32,31 @@ from config import (
 _DB_LOCK = threading.Lock()
 
 
+def _find_local_employee_directory_excel() -> Optional[Path]:
+    """Locate the local employee directory workbook, prioritizing gitignored DATA_DIR."""
+    preferred_names = [
+        "Employee_Directory_local.xlsx",
+        f"Employee_Directory_{DEFAULT_REGION_NAME}.xlsx",
+        "Employee_Directory.xlsx",
+    ]
+    for name in preferred_names:
+        candidate = DATA_DIR / name
+        if candidate.is_file():
+            return candidate
+
+    for root in (DATA_DIR, BASE_DIR):
+        matches = [
+            p
+            for pattern in ("Employee_Directory*.xlsx", "Employee_Directory*.xls")
+            for p in root.glob(pattern)
+            if p.is_file() and not p.name.startswith("~$")
+        ]
+        if matches:
+            matches.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+            return matches[0]
+    return None
+
+
 def get_connection() -> sqlite3.Connection:
     conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
     conn.row_factory = sqlite3.Row
@@ -156,15 +181,12 @@ def init_db():
 
         conn.commit()
 
-        # Seed Default Region
+        # Seed Default Region (non-destructive so local region edits survive git updates)
         now_str = datetime.now().isoformat()
         c.execute("""
         INSERT INTO regions (id, name, softcode_region, is_active, created_at, updated_at)
         VALUES (?, ?, ?, 1, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET
-            name = excluded.name,
-            softcode_region = excluded.softcode_region,
-            updated_at = excluded.updated_at
+        ON CONFLICT(id) DO NOTHING
         """, (DEFAULT_REGION_ID, DEFAULT_REGION_NAME, TARGET_REGION, now_str, now_str))
 
         # Seed Default Thresholds
@@ -283,16 +305,12 @@ def init_db():
 
     # Auto-seed employee directory outside _DB_LOCK so lock is never re-acquired
     if need_dir_seed:
-        for candidate in (
-            DATA_DIR / "Employee_Directory_Thrissur.xlsx",
-            BASE_DIR / "Employee_Directory_Thrissur.xlsx",
-        ):
-            if candidate.exists():
-                try:
-                    import_employee_directory_from_excel(candidate, region_id=DEFAULT_REGION_ID)
-                    break
-                except Exception as seed_err:
-                    print(f"[DB Seed Notice] Could not auto-import {candidate.name}: {seed_err}")
+        candidate = _find_local_employee_directory_excel()
+        if candidate is not None:
+            try:
+                import_employee_directory_from_excel(candidate, region_id=DEFAULT_REGION_ID)
+            except Exception as seed_err:
+                print(f"[DB Seed Notice] Could not auto-import {candidate.name}: {seed_err}")
 
 
 # --- Regions ---

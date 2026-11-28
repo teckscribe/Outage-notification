@@ -42,14 +42,19 @@ last_crm_error: Optional[str] = None
 
 
 def cleanup_old_download_files(hours: int = 24):
+    """Remove stale CRM spreadsheet exports while preserving DB, directory, and config files."""
     cutoff = datetime.now() - timedelta(hours=hours)
-    for p in DATA_DIR.glob("*Pending*.*"):
-        try:
-            if datetime.fromtimestamp(p.stat().st_mtime) < cutoff:
-                p.unlink()
-        except Exception:
-            pass
-    for p in DATA_DIR.glob("*Outage*.*"):
+    export_suffixes = {".xlsx", ".xls", ".csv"}
+    for p in DATA_DIR.iterdir():
+        if not p.is_file():
+            continue
+        if p.suffix.lower() not in export_suffixes:
+            continue
+        name_lower = p.name.lower()
+        if "employee_directory" in name_lower or name_lower.startswith("employee_"):
+            continue
+        if "pending" not in name_lower and "outage" not in name_lower:
+            continue
         try:
             if datetime.fromtimestamp(p.stat().st_mtime) < cutoff:
                 p.unlink()

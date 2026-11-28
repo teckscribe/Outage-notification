@@ -8,8 +8,20 @@ from dotenv import load_dotenv
 BASE_DIR = Path(__file__).parent.resolve()
 load_dotenv(BASE_DIR / ".env")
 
+
+def _resolve_data_dir() -> Path:
+    """Resolve local persistent data directory (defaults to gitignored ./data)."""
+    custom_dir = (os.getenv("OUTAGE_DATA_DIR") or os.getenv("DATA_DIR") or "").strip()
+    if custom_dir:
+        candidate = Path(custom_dir).expanduser()
+        if not candidate.is_absolute():
+            candidate = (BASE_DIR / candidate).resolve()
+        return candidate
+    return BASE_DIR / "data"
+
+
 # --- Directory Paths ---
-DATA_DIR = BASE_DIR / "data"
+DATA_DIR = _resolve_data_dir()
 OUTPUT_DIR = BASE_DIR / "output"
 LOGS_DIR = BASE_DIR / "logs"
 
@@ -17,20 +29,25 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
+# Allow optional local .env inside DATA_DIR without overriding root .env
+load_dotenv(DATA_DIR / ".env", override=False)
+
+
 # --- Region Configuration ---
 def _load_region_config() -> dict[str, str]:
-    config_path = BASE_DIR / "region.json"
-    if config_path.exists():
-        try:
-            payload = json.loads(config_path.read_text(encoding="utf-8"))
-            if isinstance(payload, dict):
-                return {
-                    "region_id": str(payload.get("region_id", "thrissur")).strip().lower(),
-                    "region_name": str(payload.get("region_name", "Thrissur")).strip(),
-                    "softcode_region": str(payload.get("softcode_region", "Thrissur")).strip(),
-                }
-        except Exception:
-            pass
+    """Load region configuration, preferring gitignored DATA_DIR/region.json over repo default."""
+    for config_path in (DATA_DIR / "region.json", BASE_DIR / "region.json"):
+        if config_path.exists():
+            try:
+                payload = json.loads(config_path.read_text(encoding="utf-8"))
+                if isinstance(payload, dict):
+                    return {
+                        "region_id": str(payload.get("region_id", "thrissur")).strip().lower(),
+                        "region_name": str(payload.get("region_name", "Thrissur")).strip(),
+                        "softcode_region": str(payload.get("softcode_region", "Thrissur")).strip(),
+                    }
+            except Exception:
+                pass
     return {
         "region_id": "thrissur",
         "region_name": "Thrissur",

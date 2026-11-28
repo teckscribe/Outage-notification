@@ -36,6 +36,7 @@ import logger_setup
 from config import (
     BASE_DIR,
     CRM_OUTAGE_ALERT_IMAGE_PATH,
+    DATA_DIR,
     DEFAULT_REGION_ID,
     DEFAULT_REGION_NAME,
     FIBER_NODE_ALERT_IMAGE_PATH,
@@ -842,6 +843,11 @@ def api_import_directory_excel(payload: ExcelImportPayload):
     try:
         raw_bytes = base64.b64decode(b64)
         res = db_manager.import_employee_directory_from_excel(io.BytesIO(raw_bytes))
+        try:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            (DATA_DIR / "Employee_Directory_local.xlsx").write_bytes(raw_bytes)
+        except Exception:
+            pass
         return {"status": "OK", **res}
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Invalid Excel file: {e}")
@@ -871,7 +877,7 @@ def api_export_directory_excel():
     return Response(
         content=buf.getvalue(),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": 'attachment; filename="Employee_Directory_Thrissur.xlsx"'},
+        headers={"Content-Disposition": f'attachment; filename="Employee_Directory_{DEFAULT_REGION_NAME}.xlsx"'},
     )
 
 
