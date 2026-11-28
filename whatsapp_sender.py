@@ -150,12 +150,12 @@ def attach_and_prepare_photo(page, file_path: str, img_name: str, max_retries: i
 
 
 def send_follow_up_text(page, message: str) -> bool:
-    """Send a plain-text follow-up in the already-open WhatsApp conversation.
+    """Send a multi-line message in one single WhatsApp bubble (no line splitting).
 
-    Guarantees that the message is typed line-by-line and genuinely sent by clicking
-    the dedicated chat footer send button, followed by confirming the composer is cleared.
+    Uses atomic clipboard paste so newlines are inserted inside the composer without
+    firing Shift+Enter (which newer WhatsApp Web builds treat as Enter/submit).
     """
-    text = str(message or "").strip()
+    text = str(message or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     if not text:
         return True
 
@@ -167,21 +167,61 @@ def send_follow_up_text(page, message: str) -> bool:
         composer.click(force=True)
         time.sleep(0.3)
 
-        # Clear any stray uncommitted text if present before typing
+        # Clear any stray uncommitted text before inserting
         existing = composer.inner_text().strip()
         if existing:
             page.keyboard.press("Control+A")
             page.keyboard.press("Backspace")
             time.sleep(0.2)
 
-        lines = text.splitlines()
-        for index, line in enumerate(lines):
-            page.keyboard.insert_text(line)
-            if index < len(lines) - 1:
-                page.keyboard.press("Shift+Enter")
-        time.sleep(0.5)
+        # Method 1 (Primary): Atomic ClipboardEvent('paste') — inserts all lines at once
+        try:
+            composer.evaluate(
+                """(el, payload) => {
+                    el.focus();
+                    const dt = new DataTransfer();
+                    dt.setData('text/plain', payload);
+                    const ev = new ClipboardEvent('paste', {
+                        clipboardData: dt,
+                        bubbles: true,
+                        cancelable: true,
+                    });
+                    el.dispatchEvent(ev);
+                }""",
+                text,
+            )
+            time.sleep(0.4)
+        except Exception as e_paste1:
+            print(f"[WhatsApp Web] Synthetic paste notice: {e_paste1}")
 
-        # Click the dedicated Send button in the chat footer
+        # Method 2 (Fallback): Real browser clipboard + Ctrl+V
+        if not composer.inner_text().strip():
+            try:
+                page.evaluate("async t => await navigator.clipboard.writeText(t)", text)
+                composer.click(force=True)
+                page.keyboard.press("Control+v")
+                time.sleep(0.4)
+            except Exception as e_paste2:
+                print(f"[WhatsApp Web] Clipboard Ctrl+V fallback notice: {e_paste2}")
+
+        # Method 3 (Last Resort): Zero-Enter line insertion (avoids Shift+Enter submit bug)
+        if not composer.inner_text().strip():
+            composer.click(force=True)
+            lines = text.split("\n")
+            for index, line in enumerate(lines):
+                if line:
+                    page.keyboard.insert_text(line)
+                if index < len(lines) - 1:
+                    page.evaluate("document.execCommand('insertLineBreak')")
+            time.sleep(0.4)
+
+        if not composer.inner_text().strip():
+            print("[WhatsApp Web] [!] Composer remained empty after inserting message.")
+            return False
+
+        time.sleep(0.4)
+
+        # Click the dedicated Send button in the chat footer once
         footer_send = page.locator(
             "footer button[aria-label='Send'], "
             "footer div[role='button']:has(span[data-icon*='send']), "
@@ -205,10 +245,11 @@ def send_follow_up_text(page, message: str) -> bool:
                 break
             if footer_send.count() > 0 and footer_send.is_visible():
                 footer_send.click(force=True)
-            page.keyboard.press("Enter")
+            else:
+                page.keyboard.press("Enter")
 
         if sent:
-            print("[WhatsApp Web] [OK] Confirmed follow-up text successfully cleared from composer (sent).")
+            print("[WhatsApp Web] [OK] Confirmed single-bubble multi-line text sent and cleared from composer.")
         else:
             print("[WhatsApp Web] [!] Warning: Composer did not clear within 6s after sending follow-up text.")
 
@@ -309,6 +350,11 @@ def send_via_whatsapp_web(
                         else:
                             print(f"[WhatsApp Web] [!] Error launching persistent browser context: {e_launch}")
                             return False
+
+            try:
+                context.grant_permissions(["clipboard-read", "clipboard-write"], origin="https://web.whatsapp.com")
+            except Exception:
+                pass
 
             page = context.pages[0] if context.pages else context.new_page()
 
