@@ -804,28 +804,6 @@ def api_add_directory_entry(payload: EmployeeEntryPayload):
     return {"status": "OK", "id": entry_id}
 
 
-@app.put("/api/directory/{entry_id}")
-def api_update_directory_entry(entry_id: int, payload: EmployeeEntryPayload):
-    if not payload.emp_name.strip() or not payload.center_display_name.strip():
-        raise HTTPException(status_code=400, detail="Employee name and Center display name are required.")
-    ok = db_manager.update_employee_entry(entry_id, payload.model_dump())
-    if not ok:
-        raise HTTPException(status_code=404, detail="Directory entry not found.")
-    return {"status": "OK"}
-
-
-@app.post("/api/directory/{entry_id}/toggle")
-def api_toggle_directory_entry(entry_id: int):
-    new_state = db_manager.toggle_employee_entry(entry_id)
-    return {"status": "OK", "is_active": new_state}
-
-
-@app.delete("/api/directory/{entry_id}")
-def api_delete_directory_entry(entry_id: int):
-    db_manager.delete_employee_entry(entry_id)
-    return {"status": "OK"}
-
-
 @app.post("/api/directory/settings")
 def api_update_directory_settings(payload: CenterDispatchSettingsPayload):
     cur = db_manager.get_center_dispatch_settings()
@@ -953,6 +931,28 @@ def api_download_directory_template():
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": 'attachment; filename="Employee_Directory_Template.xlsx"'},
     )
+
+
+@app.put("/api/directory/{entry_id}")
+def api_update_directory_entry(entry_id: int, payload: EmployeeEntryPayload):
+    if not payload.emp_name.strip() or not payload.center_display_name.strip():
+        raise HTTPException(status_code=400, detail="Employee name and Center display name are required.")
+    ok = db_manager.update_employee_entry(entry_id, payload.model_dump())
+    if not ok:
+        raise HTTPException(status_code=404, detail="Directory entry not found.")
+    return {"status": "OK"}
+
+
+@app.post("/api/directory/{entry_id}/toggle")
+def api_toggle_directory_entry(entry_id: int):
+    new_state = db_manager.toggle_employee_entry(entry_id)
+    return {"status": "OK", "is_active": new_state}
+
+
+@app.delete("/api/directory/{entry_id}")
+def api_delete_directory_entry(entry_id: int):
+    db_manager.delete_employee_entry(entry_id)
+    return {"status": "OK"}
 
 
 if __name__ == "__main__":
