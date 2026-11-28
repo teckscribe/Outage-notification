@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from config import (
     BASE_DIR,
+    DATA_DIR,
     DB_PATH,
     DEFAULT_REGION_ID,
     DEFAULT_REGION_NAME,
@@ -282,12 +283,16 @@ def init_db():
 
     # Auto-seed employee directory outside _DB_LOCK so lock is never re-acquired
     if need_dir_seed:
-        seed_xlsx = BASE_DIR / "Employee_Directory_Thrissur.xlsx"
-        if seed_xlsx.exists():
-            try:
-                import_employee_directory_from_excel(seed_xlsx, region_id=DEFAULT_REGION_ID)
-            except Exception as seed_err:
-                print(f"[DB Seed Notice] Could not auto-import {seed_xlsx.name}: {seed_err}")
+        for candidate in (
+            DATA_DIR / "Employee_Directory_Thrissur.xlsx",
+            BASE_DIR / "Employee_Directory_Thrissur.xlsx",
+        ):
+            if candidate.exists():
+                try:
+                    import_employee_directory_from_excel(candidate, region_id=DEFAULT_REGION_ID)
+                    break
+                except Exception as seed_err:
+                    print(f"[DB Seed Notice] Could not auto-import {candidate.name}: {seed_err}")
 
 
 # --- Regions ---
@@ -680,7 +685,7 @@ def _clean_excel_str(val: Any) -> str:
 
 
 def _clean_phone(val: Any) -> str:
-    """Normalizes WhatsApp phone numbers (handles Excel float values like 8086011162.0)."""
+    """Normalizes WhatsApp phone numbers (handles Excel float values like 9876543210.0)."""
     s = _clean_excel_str(val)
     if not s:
         return ""

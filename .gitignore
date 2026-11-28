@@ -29,6 +29,13 @@ data/
 *.sqlite
 *.sqlite3
 
+# Employee Directories & Spreadsheets (Local Only - Contains Personal Contact Data)
+Employee_Directory*.xlsx
+Employee_Directory*.xls
+employee_directory*.json
+*.xlsx
+*.xls
+
 # Playwright & WhatsApp Session Profile Lockfiles
 whatsapp_session/
 *.lock
