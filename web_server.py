@@ -883,6 +883,78 @@ def api_export_directory_excel():
     )
 
 
+@app.get("/api/directory/template-excel")
+def api_download_directory_template():
+    """Download an Excel template matching the exact 10-column Employee Directory import schema."""
+    from openpyxl.styles import Font, PatternFill
+
+    reg_label = DEFAULT_REGION_NAME or "Region"
+    sample_rows = [
+        {
+            "Emp Code": "E1001",
+            "Employee Display name": "Sample ACSO (Replace Me)",
+            "Position": "ACSO",
+            "Phone Number": "9876543210",
+            "Gmail": "sample.acso@example.com",
+            "Center Display name": f"{reg_label} North",
+            "Name in Postpaid CRM": "Sample ACSO",
+            "Center Name in Postpaid ADL": f"{reg_label} North",
+            "Center Name in Postpaid ADTv": f"{reg_label.upper()} NORTH (XX01)",
+            "Center name in Prepaid": f"{reg_label} North",
+        },
+        {
+            "Emp Code": "E1002",
+            "Employee Display name": "Sample Team Leader (Replace Me)",
+            "Position": "Team Leader",
+            "Phone Number": "9876543211",
+            "Gmail": "sample.tl@example.com",
+            "Center Display name": f"{reg_label} South",
+            "Name in Postpaid CRM": "Sample TL",
+            "Center Name in Postpaid ADL": f"{reg_label} South",
+            "Center Name in Postpaid ADTv": f"{reg_label.upper()} SOUTH (XX02)",
+            "Center name in Prepaid": f"{reg_label} South",
+        },
+    ]
+
+    instructions_rows = [
+        {"Field / Column": "Emp Code", "Required": "Optional", "Notes": "Employee code (e.g. E1001)."},
+        {"Field / Column": "Employee Display name", "Required": "REQUIRED", "Notes": "Staff display name shown in dashboard & alerts."},
+        {"Field / Column": "Position", "Required": "REQUIRED", "Notes": "Use 'ACSO' or 'Team Leader' for targeted Individual dispatch filtering."},
+        {"Field / Column": "Phone Number", "Required": "REQUIRED", "Notes": "10-digit WhatsApp number (e.g. 9876543210) or with country code."},
+        {"Field / Column": "Gmail", "Required": "Optional", "Notes": "Staff email address."},
+        {"Field / Column": "Center Display name", "Required": "REQUIRED", "Notes": "Friendly center name used for grouping & display."},
+        {"Field / Column": "Name in Postpaid CRM", "Required": "Optional", "Notes": "Exact teamLeaderName in Softcode CRM (helps highlight Team Leader in Node alerts)."},
+        {"Field / Column": "Center Name in Postpaid ADL", "Required": "Recommended", "Notes": "Exact AREA column value from ADL CRM export (e.g. Trichur South)."},
+        {"Field / Column": "Center Name in Postpaid ADTv", "Required": "Recommended", "Notes": "Exact SERVICEAMO / CENTER value from ADTv CRM export (e.g. THRISSUR SOUTH (HA02))."},
+        {"Field / Column": "Center name in Prepaid", "Required": "Optional", "Notes": "Prepaid CRM center alias if applicable."},
+        {"Field / Column": "IMPORTANT NOTE", "Required": "-", "Notes": "Delete or replace the 2 sample rows in the 'Employee Directory' tab before uploading."},
+    ]
+
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        pd.DataFrame(sample_rows).to_excel(writer, sheet_name="Employee Directory", index=False)
+        pd.DataFrame(instructions_rows).to_excel(writer, sheet_name="Instructions", index=False)
+
+        header_fill = PatternFill(start_color="0F172A", end_color="0F172A", fill_type="solid")
+        header_font = Font(color="FFFFFF", bold=True)
+
+        for sheet_name in ("Employee Directory", "Instructions"):
+            ws = writer.sheets[sheet_name]
+            for cell in ws[1]:
+                cell.fill = header_fill
+                cell.font = header_font
+            for col_cells in ws.columns:
+                max_len = max((len(str(c.value or "")) for c in col_cells), default=12)
+                ws.column_dimensions[col_cells[0].column_letter].width = min(max(max_len + 4, 16), 55)
+
+    buf.seek(0)
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="Employee_Directory_Template.xlsx"'},
+    )
+
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("web_server:app", host="0.0.0.0", port=PORT, reload=True)
